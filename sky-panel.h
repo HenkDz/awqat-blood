@@ -242,13 +242,14 @@ static void drawSkyPanel(HWND window,HDC target) {
         const float opacity=headerWeight(i);
         if(opacity<.01f)continue;
         const auto white=color(0xFFFFFF,opacity);
-        const auto at=i?skyPlot.times[i-1]:nextIndex>=0?timetable[nextIndex]:0;
+          const int livePrayer=elapsedIndex>=0?elapsedIndex:nextIndex;
+          const auto at=i?skyPlot.times[i-1]:livePrayer>=0?timetable[livePrayer]:0;
         s.text(i?names[rtl][i-1]:summaryName,box(rtl?117:panelMargin,22,221,45),30,white,rtl,true);
         s.text(L"\u200E"+(i?timeText(at):summaryTime)+L"\u200E",
             box(rtl?panelMargin:panelEdge-100,22,100,45),30,white,!rtl,true);
         if(at) {
-            const bool elapsed=i?at<now:liveSince!=0;
-            const auto seconds=elapsed?now-(i?at:liveSince):at-now;
+              const bool elapsed=i?at<now:elapsedIndex>=0;
+              const auto seconds=elapsed?now-at:at-now;
             auto caption=durationText((seconds+(elapsed?0:59))/60,rtl);
             if(elapsed)caption=rtl?(i?L"منذ ":L"مضى ")+caption.substr(4):
                 caption.substr(3)+(i?L" ago":L" elapsed");
