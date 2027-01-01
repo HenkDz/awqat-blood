@@ -11,11 +11,6 @@ static HANDLE incomingOld,incomingFile,incomingReady;
 static std::wstring incomingTarget;
 static bool testUpdater() { DWORD size;return embedded(120,size)!=nullptr; }
 
-static std::wstring processImage(HANDLE process) {
-    std::wstring path(32768,L'\0');DWORD size=DWORD(path.size());
-    if(!QueryFullProcessImageNameW(process,0,path.data(),&size))return {};
-    path.resize(size);return path;
-}
 static std::wstring updateChoice() {return configPath+L".update";}
 static bool dailyUpdates() {return checkingDaily;}
 static void setDaily(bool value) {

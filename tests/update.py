@@ -17,11 +17,30 @@ user = c.WinDLL("user32", use_last_error=True)
 user.GetPropW.argtypes = [w.HWND, w.LPCWSTR]
 user.GetPropW.restype = w.HANDLE
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+user.SendMessageW.argtypes = user.PostMessageW.argtypes
 user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+kernel = c.WinDLL("kernel32", use_last_error=True)
+kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+kernel.OpenProcess.restype = w.HANDLE
+kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+kernel.CloseHandle.argtypes = [w.HANDLE]
 walk = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
 
-def window(pid=None, prop=None):
+def image(pid):
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        path = c.create_unicode_buffer(32768)
+        size = w.DWORD(len(path))
+        if kernel.QueryFullProcessImageNameW(handle, 0, path, c.byref(size)):
+            return Path(path.value)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def window(pid=None, prop=None, folder=None):
     found = []
 
     @walk
@@ -31,8 +50,13 @@ def window(pid=None, prop=None):
         process = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, c.byref(process))
         if name.value == "AwqatBlood.Host" and (pid is None or process.value == pid):
-            if prop is None or user.GetPropW(hwnd, prop):
-                found.append(hwnd)
+            if prop is not None and not user.GetPropW(hwnd, prop):
+                return True
+            if folder is not None:
+                path = image(process.value)
+                if path is None or path.parent != folder:
+                    return True
+            found.append(hwnd)
         return True
 
     user.EnumWindows(visit, 0)
@@ -49,8 +73,8 @@ def wait(check):
     raise AssertionError("Timed out waiting for update state")
 
 
-baseline, candidate, scratch = map(Path, sys.argv[1:4])
-target_version = sys.argv[4] if len(sys.argv) > 4 else "v0.1.3"
+baseline, candidate, followup, scratch = (Path(arg).resolve() for arg in sys.argv[1:5])
+target_version = "v0.1.3"
 new = candidate.read_bytes()
 digest = hashlib.sha256(new).hexdigest()
 baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
@@ -105,6 +129,7 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
         if case == "failed start":
             env["AWQAT_TEST_FAIL_START"] = "1"
         old = subprocess.Popen([str(target.resolve()), "--preview", "en-dark-prefs-test"], env=env)
+        test_key = fr"Software\AwqatBlood\UpdateTests\{old.pid}"
         try:
             hwnd = wait(lambda: window(old.pid))
             user.PostMessageW(hwnd, 0x8015, 0, 0)
@@ -112,10 +137,34 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
             assert len(seen) == 1, seen
             user.PostMessageW(hwnd, 0x8015, 1, 0)
             if case == "success":
-                restarted = wait(lambda: window(prop="UpdateReady"))
+                restarted = wait(lambda: window(prop="UpdateReady", folder=folder))
                 assert old.wait(timeout=6) == 0
                 assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
-                user.PostMessageW(restarted, 0x0010, 0, 0)
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_key) as key:
+                    winreg.SetValueEx(key, "AwqatBlood", 0, winreg.REG_SZ, "stale.exe")
+                    assert user.SendMessageW(restarted, 0x8015, 2, old.pid)
+                    try:
+                        winreg.QueryValueEx(key, "AwqatBlood")
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise AssertionError("Disabling startup left the registry value behind")
+                    assert user.SendMessageW(restarted, 0x8015, 3, old.pid)
+                    assert winreg.QueryValueEx(key, "AwqatBlood") == (f'"{target}"', winreg.REG_SZ)
+
+                    # Let the first updated process fetch and install the second build itself.
+                    new = followup.read_bytes()
+                    digest = hashlib.sha256(new).hexdigest()
+                    target_version = "v0.1.4"
+                    user.PostMessageW(restarted, 0x8015, 0, 0)
+                    wait(lambda: user.GetPropW(restarted, "UpdateOffered"))
+                    user.PostMessageW(restarted, 0x8015, 1, 0)
+                    wait(lambda: not user.GetPropW(restarted, "UpdateReady"))
+                    final = wait(lambda: window(prop="UpdateReady", folder=folder))
+                    assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+                    assert user.SendMessageW(final, 0x8015, 2, old.pid)
+                    assert user.SendMessageW(final, 0x8015, 3, old.pid)
+                    assert winreg.QueryValueEx(key, "AwqatBlood") == (f'"{target}"', winreg.REG_SZ)
             else:
                 wait(lambda: window(old.pid, "UpdateFailed"))
                 assert old.poll() is None
@@ -126,6 +175,15 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
             assert startup_setting() == startup_before
             print("Update passed:", case, flush=True)
         finally:
+            hwnd = window(prop="UpdateReady", folder=folder)
+            if hwnd:
+                user.PostMessageW(hwnd, 0x0010, 0, 0)
+                wait(lambda: not user.GetPropW(hwnd, "UpdateReady"))
+            if case == "success":
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_key)
+                except FileNotFoundError:
+                    pass
             if old.poll() is None:
                 hwnd = window(old.pid)
                 if hwnd:

@@ -1,5 +1,8 @@
 #include <windows.h>
-#ifdef AWQAT_NEW
+#ifdef AWQAT_NEXT
+#define AWQAT_VERSION 0,1,4,0
+#define AWQAT_VERSION_TEXT "0.1.4"
+#elif defined(AWQAT_NEW)
 #define AWQAT_VERSION 0,1,3,0
 #define AWQAT_VERSION_TEXT "0.1.3"
 #endif

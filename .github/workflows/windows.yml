@@ -44,7 +44,8 @@ jobs:
           Copy-Item dist/Awqat.exe "$scratch/baseline.exe"
           ./build.ps1 @params -UpdateTest -UpdateCandidate
           Copy-Item dist/Awqat.exe "$scratch/candidate.exe"
-          python tests/update.py "$scratch/baseline.exe" "$scratch/candidate.exe" "$scratch/update-test"
+          ./build.ps1 @params -UpdateTest -UpdateFollowup
+          python tests/update.py "$scratch/baseline.exe" "$scratch/candidate.exe" dist/Awqat.exe "$scratch/update-test"
           ./build.ps1 @params
           Push-Location $scratch
           npm pack adhan@4.4.6

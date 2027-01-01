@@ -198,9 +198,18 @@ static bool saveSettings(const Settings &value) {
 }
 
 static constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static bool startup(bool change = false, bool enabled = false) {
+// The loader keeps the staging name after an in-app update renames the image.
+static std::wstring processImage(HANDLE process) {
+    std::wstring path(32768, L'\0');
+    DWORD size = DWORD(path.size());
+    if (!QueryFullProcessImageNameW(process, 0, path.data(), &size)) return {};
+    path.resize(size);
+    return path;
+}
+
+static bool startup(bool change = false, bool enabled = false, LPCWSTR keyPath = runKey) {
     HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, runKey, 0, change ? KEY_SET_VALUE : KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, keyPath, 0, change ? KEY_SET_VALUE : KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
         return false;
     LONG status;
     if (!change) status = RegQueryValueExW(key, L"AwqatBlood", nullptr, nullptr, nullptr, nullptr);
@@ -208,10 +217,9 @@ static bool startup(bool change = false, bool enabled = false) {
         status = RegDeleteValueW(key, L"AwqatBlood");
         if (status == ERROR_FILE_NOT_FOUND) status = ERROR_SUCCESS;
     } else {
-        wchar_t path[MAX_PATH];
-        const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
-        if (length && length < ARRAYSIZE(path)) {
-            const auto command = L"\"" + std::wstring(path) + L"\"";
+        const auto path = processImage(GetCurrentProcess());
+        if (!path.empty()) {
+            const auto command = L"\"" + path + L"\"";
             status = RegSetValueExW(key, L"AwqatBlood", 0, REG_SZ, (const BYTE *)command.c_str(),
                 DWORD((command.size() + 1) * sizeof(wchar_t)));
         } else status = ERROR_INSUFFICIENT_BUFFER;

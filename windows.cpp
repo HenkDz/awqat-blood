@@ -850,7 +850,13 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 return 0;
             }
             case WM_APP+21:
-                if(demo&&testUpdater())requestUpdate(w!=0);
+                if(demo&&testUpdater()) {
+                    if(w<2) requestUpdate(w!=0);
+                    else if(w<=3 && l>0 && l<=MAXDWORD) {
+                        const auto key=L"Software\\AwqatBlood\\UpdateTests\\"+std::to_wstring(l);
+                        return startup(true,w==3,key.c_str());
+                    }
+                }
                 return 0;
             case WM_APP+23:
                 if(demo&&w<4) {

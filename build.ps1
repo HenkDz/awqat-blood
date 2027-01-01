@@ -3,6 +3,7 @@ param(
     [string]$Clang = $env:BLOOD_CC,
     [switch]$UpdateTest,
     [switch]$UpdateCandidate,
+    [switch]$UpdateFollowup,
     [string]$OutputDirectory = 'dist'
 )
 $ErrorActionPreference = 'Stop'
@@ -22,10 +23,11 @@ try {
     New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
     $exe = Join-Path $OutputDirectory 'Awqat.exe'
     $res = Join-Path $OutputDirectory 'Awqat.res'
-    if ($UpdateCandidate -and !$UpdateTest) { throw 'Test candidate requires -UpdateTest.' }
+    if (($UpdateCandidate -or $UpdateFollowup) -and !$UpdateTest) { throw 'Test candidate requires -UpdateTest.' }
     $defines = @()
     if ($UpdateTest) { $defines += '/dAWQAT_TEST' }
     if ($UpdateCandidate) { $defines += '/dAWQAT_NEW' }
+    if ($UpdateFollowup) { $defines += '/dAWQAT_NEXT' }
     & rc.exe /nologo @defines /fo $res resources.rc
     $resource = (Resolve-Path $res).Path
     $env:LINK = "$env:LINK `"$resource`""
