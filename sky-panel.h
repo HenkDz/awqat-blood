@@ -99,7 +99,9 @@ static D2D1_POINT_2F skyPoint(float p) {
 }
 static int panelPick=-1,panelHover=-1,panelKeyboard=-1;
 static ULONGLONG panelEnter,panelChanged,panelIdle;
-static float headerFrom[7]{1},rowFrom=-1,beamFrom=0;
+static SkyPaint panelSkyFrom{};
+static float orbitFrom,moonFrom;
+static float headerFrom[7]{1},rowFrom=-1;
 static float ease(ULONGLONG since,float duration) {
     const float t=since?std::min(1.f,float(GetTickCount64()-since)/duration):1.f;
     return t*t*(3-2*t);
@@ -113,9 +115,21 @@ static float panelRowPosition() {
     const float target=panelPick>=0?float(panelPick):next>=0&&next<6?float(next):0.f;
     return rowFrom<0?target:rowFrom+(target-rowFrom)*ease(panelChanged,220);
 }
-static float beamPosition() {
-    const float target=panelPick>=0?skyPlot.dots[panelPick]:skyFraction(sampled);
-    return beamFrom+(target-beamFrom)*ease(panelChanged,220);
+static SkyPaint panelSkyNow() {
+    const auto current=skyFraction(sampled);
+    const auto settled=panelPick>=0?prayerSky(panelPick):
+        skyPlot.ready&&!skyPlot.times[1]&&skyElevation(current)>0?prayerSky(2):liveSky(sampled);
+    const auto p=ease(panelChanged,510);
+    return p>=1?settled:blendSky(panelSkyFrom,settled,p);
+}
+static float panelOrbit() {
+    const auto to=panelPick>=0?skyPlot.dots[panelPick]:skyFraction(sampled);
+    return orbitFrom+(to-orbitFrom)*ease(panelChanged,510);
+}
+static float panelMoon() {
+    const float target=panelPick>=0?(panelPick==5||panelPick==0?1.f:0.f):
+        skyElevation(skyFraction(sampled))<0?1.f:0.f;
+    return moonFrom+(target-moonFrom)*ease(panelChanged,510);
 }
 static void renewPanelSelection() {
     if(panelPick<0)return;
@@ -124,10 +138,13 @@ static void renewPanelSelection() {
 }
 static void selectPanel(int index) {
     if(index==panelPick)return;
+    prepareSky();
+    if(index>=0&&!skyPlot.times[index])return;
+    panelSkyFrom=panelSkyNow();orbitFrom=panelOrbit();moonFrom=panelMoon();
     float snapshot[7];
     for(int i=0;i<7;++i)snapshot[i]=headerWeight(i);
     std::copy_n(snapshot,7,headerFrom);
-    rowFrom=panelRowPosition();beamFrom=beamPosition();
+    rowFrom=panelRowPosition();
     panelPick=index;
     panelChanged=animateUI()?GetTickCount64():0;
     if(index<0)KillTimer(panel,10);else renewPanelSelection();
@@ -166,7 +183,7 @@ static int panelHit(LPARAM l) {
 }
 static void panelMotion() {
     InvalidateRect(panel,nullptr,FALSE);
-    if(ease(panelEnter,500)<1||ease(panelChanged,220)<1||ease(dotChanged,155)<1)SetTimer(panel,9,15,nullptr);
+    if(ease(panelEnter,500)<1||ease(panelChanged,510)<1||ease(dotChanged,155)<1)SetTimer(panel,9,15,nullptr);
 }
 static void panelLeave() {
     hoverPanel(-1);renewPanelSelection();
@@ -190,7 +207,7 @@ static void drawSkyPanel(HWND window,HDC target) {
     const int start=int((shownDay-scheduleDay)/secondsPerDay+1)*6;
     prepareSky();
     const float current=skyFraction(now);
-    paintSky(s,box(0,0,360,234),now,skyPlot.ready&&!skyPlot.times[1]&&skyElevation(current)>0?1:-1);
+    paintSky(s,box(0,0,360,234),panelSkyNow());
     for(int i=0;i<7;++i) {
         const float opacity=headerWeight(i);
         if(opacity<.01f)continue;
@@ -216,15 +233,17 @@ static void drawSkyPanel(HWND window,HDC target) {
             const bool below=(from.y+to.y)*.5f>horizonY;
             s.stroke(from.x,from.y,to.x,to.y,color(0xFFFFFF,below?.33f:.72f),below?.8f:1.45f);
         }
-        const bool night=skyElevation(current)<0;
-        const float orbStart=night?(current<.5f?0.f:1.f):skyPlot.times[1]?skyPlot.dots[1]:0.f;
-        const auto orb=skyPoint(orbStart+(current-orbStart)*entrance);
-        for(int r=12;r>=6;--r)s.dot(orb.x,orb.y,float(r),color(night?0xD4E5FF:0xFFE0A0,.08f));
-        s.dot(orb.x,orb.y,5.6f,color(night?0xDFEBFF:0xFFF2C0));
-        if(night)s.dot(orb.x+2.8f,orb.y-2.7f,4.5f,color(0x293964));
-        if(ease(panelChanged,220)<1) {
-            const auto spark=skyPoint(beamPosition());
-            s.dot(spark.x,spark.y,6,color(0xFFE097,1-ease(panelChanged,220)));
+        const float moon=panelMoon();
+        const float orbStart=moon>.5f?(current<.5f?0.f:1.f):skyPlot.times[1]?skyPlot.dots[1]:0.f;
+        const auto orb=skyPoint(orbStart+(panelOrbit()-orbStart)*entrance);
+        const auto focal=blendLight(color(0xFFF2C0),color(0xDFEBFF),moon);
+        for(int r=12;r>=6;--r)s.dot(orb.x,orb.y,float(r),color(0xFFE0B0,.08f));
+        s.dot(orb.x,orb.y,5.6f,focal);
+        if(moon>.01f)s.dot(orb.x+2.8f,orb.y-2.7f,4.5f,color(0x172A50,moon));
+        const float ghost=std::min(1.f,std::abs(panelOrbit()-current)*24);
+        if(ghost>.01f){
+            const auto nowDot=skyPoint(current);
+            s.outline(box(nowDot.x-4,nowDot.y-4,8,8),color(0xF0F4FA,.63f*ghost),4);
         }
         for(int i=0;i<6;++i)if(skyPlot.times[i]&&skyPlot.dots[i]<=entrance) {
             const auto point=skyPoint(skyPlot.dots[i]);
@@ -237,8 +256,7 @@ static void drawSkyPanel(HWND window,HDC target) {
         if(hint>=0&&skyPlot.times[hint]) {
             const auto point=skyPoint(skyPlot.dots[hint]);
             const float alpha=panelPick==hint?1.f:dotGlow(hint);
-            const auto label=box(std::clamp(point.x-53,6.f,248.f),
-                point.y<128||point.y>=horizonY?point.y+8:point.y-32,106,24);
+            const auto label=box(std::clamp(point.x-53,6.f,248.f),209,106,21);
             s.fill(label,color(0x0C1533,.92f*alpha),8);
             s.text(std::wstring(names[rtl][hint])+L" "+timeText(skyPlot.times[hint]),label,12,color(0xFFFFFF,alpha),rtl,false,false,false,true);
         }

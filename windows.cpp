@@ -176,7 +176,19 @@ static HICON icon;
 static int64_t shownDay, sampled, scheduleDay, announced[18][2];
 static int nextIndex = -1;
 static int64_t timetable[18];
-static std::wstring summaryName, summaryTime, countdown, panelKey;
+static std::wstring summaryName, summaryTime, countdown, panelKey, widgetName, widgetTime;
+static int64_t widgetSample=0;
+static bool widgetUrgent,widgetDown;
+static COLORREF barSample=CLR_INVALID;
+
+static std::wstring shortCountdown(int64_t secondsLeft,bool secondsEnabled) {
+    const auto mins=(secondsLeft+(secondsEnabled?0:59))/60;
+    std::wstring text;
+    if(mins>=60)text=std::to_wstring(mins/60)+tr(L"h ",L" س ");
+    text+=std::to_wstring(mins%60)+tr(L"m",L" د");
+    if(secondsEnabled)text+=L" "+std::to_wstring(secondsLeft%60)+tr(L"s",L" ث");
+    return std::wstring(tr(L"In ",L"بعد "))+text;
+}
 static bool dark = true;
 static bool audioPlaying;
 #include "surface.h"
@@ -273,19 +285,23 @@ static void tick() {
         settings.valid() ? tr(L"Times unavailable", L"الأوقات غير متاحة") : tr(L"Set place", L"إعداد الموقع");
     const int64_t remaining = nextIndex >= 0 ? timetable[nextIndex] - now : 0;
     const auto time = remaining ? timeText(timetable[nextIndex]) : std::wstring{};
-    wchar_t left[32]{};
-    if (remaining && settings.countdown) {
-        if (settings.seconds) swprintf_s(left, L"%02lld:%02lld:%02lld", remaining/3600, remaining/60%60, remaining%60);
-        else {
-            const auto min = (remaining + 59) / 60;
-            swprintf_s(left, L"%02lld:%02lld", min/60, min%60);
-        }
+    int entered=-1;
+    for(int i=0;i<ARRAYSIZE(timetable);++i)
+        if(i%6!=1&&timetable[i]&&timetable[i]<=now&&now-timetable[i]<60)
+            if(entered<0||timetable[i]>=timetable[entered])entered=i;
+    std::wstring left;
+    if(settings.countdown) {
+        if(entered>=0)left=tr(L"Now",L"الآن");
+        else if(remaining)left=shortCountdown(remaining,settings.seconds);
     }
-    if (summaryName != title || summaryTime != time || countdown != left) {
-        summaryName = title;
-        summaryTime = time;
-        countdown = left;
-        const auto tip = latinDigits(summaryName + L"  " + summaryTime + (countdown.empty() ? L"" : L"  ·  " + countdown));
+    const std::wstring name=entered>=0?names[settings.arabic][entered%6]:title;
+    const auto widgetAt=entered>=0?timeText(timetable[entered]):time;
+    const bool urgent=entered>=0||(remaining>0&&remaining<=900);
+    const bool repaint=widgetName!=name||widgetTime!=widgetAt||countdown!=left||widgetUrgent!=urgent||widgetSample/60!=now/60;
+    summaryName=title;summaryTime=time;
+    if(repaint) {
+        widgetName=name;widgetTime=widgetAt;countdown=left;widgetUrgent=urgent;widgetSample=now;
+        const auto tip = latinDigits(widgetName + L"  " + widgetTime + (countdown.empty() ? L"" : L"  ·  " + countdown));
         SetWindowTextW(widget, tip.c_str());
         wcsncpy_s(tray.szTip, tip.c_str(), _TRUNCATE);
         if (trayReady) Shell_NotifyIconW(NIM_MODIFY, &tray);
@@ -413,7 +429,7 @@ static void layout() {
             if (r.right - r.left >= scale(45) && r.right - r.left <= scale(300)) neighbour = r;
         }
     }
-    const int width = scale(settings.countdown ? (settings.compact ? 112 : 144) : 96);
+    const int width = scale(settings.countdown ? (settings.compact ? 126 : 146) : 118);
     const int margin = scale(5);
     const int height = std::min<int>(bar.bottom - bar.top - 2 * margin, scale(settings.compact ? 33 : 38));
     int x = -1;
@@ -442,6 +458,12 @@ static void layout() {
     }
     const int y = bar.top + (bar.bottom - bar.top - height) / 2;
     const RECT desired{x, y, x + width, y + height};
+    if(const auto desktop=GetDC(nullptr)){
+        // Sample the taskbar above the item, leaving the entire item clickable.
+        const auto pixel=GetPixel(desktop,x+width/2,bar.top+std::max(1,margin/2));
+        ReleaseDC(nullptr,desktop);
+        if(pixel!=barSample){barSample=pixel;InvalidateRect(widget,nullptr,FALSE);}
+    }
     if (!EqualRect(&widgetRect, &desired) || !IsWindowVisible(widget)) {
         widgetRect = desired;
         SetWindowPos(widget, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -465,20 +487,46 @@ static void drawWidget(HWND window,HDC target,bool isPanel) {
         Surface s(target,r,float(dpi)/96);
         if(!s.active)return;
         const float w=r.right*96.f/dpi,h=r.bottom*96.f/dpi;
-        s.dc->Clear(dark?color(0x172136):color(0xF6F9FD));
-        s.fill(box(1,1,w-2,h-2),color(dark?0x2A3957:0xE6EDF6,widgetHoverAmount()),8);
+        Ink material=dark?color(0x202020):color(0xF3F3F3);
+        if(barSample!=CLR_INVALID) {
+            const Ink sampled=color(unsigned(GetRValue(barSample))<<16|unsigned(GetGValue(barSample))<<8|GetBValue(barSample));
+            const float light=.2126f*sampled.r+.7152f*sampled.g+.0722f*sampled.b;
+            if(!demo||(light<.5f)==dark)material=sampled;
+        }
+        const auto linear=[](float value){
+            return value<=.04045f?value/12.92f:std::pow((value+.055f)/1.055f,2.4f);
+        };
+        const auto luminance=[&](Ink c){return .2126f*linear(c.r)+.7152f*linear(c.g)+.0722f*linear(c.b);};
+        const bool darkPlate=luminance(material)<.179f;
+        s.dc->Clear(material);
+        const float hover=widgetHoverAmount();
+        const bool open=panel&&IsWindowVisible(panel);
+        const float blend=widgetDown?.20f:open?.13f:hover*.11f;
+        const auto overlay=color(darkPlate?0xFFFFFF:0x000000,blend);
+        if(blend>0)s.fill(box(1,1,w-2,h-2),overlay,7);
+        const auto plate=mixInk(material,overlay,blend);
+        const float background=luminance(plate);
+        const auto readable=[&](Ink c){
+            const float light=luminance(c);
+            return (std::max(light,background)+.05f)/(std::min(light,background)+.05f);
+        };
+        const auto ink=color(background<.179f?0xFFFFFF:0x000000);
+        const auto soft=mixInk(ink,plate,.25f);
+        const auto subdued=readable(soft)>=4.5f?soft:ink;
+        const auto timeAccent=color(background<.179f?0xFFD38A:0x703C04);
         const bool rtl=settings.arabic;
-        const float half=countdown.empty()?w:w/2;
-        const float x=rtl&&!countdown.empty()?half:0;
-        if(summaryTime.empty())s.text(summaryName,box(0,0,w,h),14,contentInk(),rtl,true,false,false,true);
+        if(widgetTime.empty())s.text(widgetName,box(4,0,w-8,h),13,ink,rtl,true,false,false,true);
         else {
-            s.text(summaryName,box(x,1,half,h*.48f),12,quietInk(),rtl,false,false,false,true);
-            s.text(summaryTime,box(x,h*.49f,half,h*.49f),14,contentInk(),false,true,false,false,true);
-            if(!countdown.empty()) {
-                const float other=rtl?0:half;
-                s.text(tr(L"In",L"بعد"),box(other,1,half,h*.48f),12,quietInk(),rtl,false,false,false,true);
-                s.text(countdown,box(other,h*.49f,half,h*.49f),14,amber(),false,true,false,false,true);
-            }
+            const bool second=!countdown.empty();
+            const float x=rtl?7:23;
+            const auto lead=widgetName+L"   \u200E"+widgetTime+L"\u200E";
+            s.text(lead,box(x,second?1:0,w-30,second?h*.53f:h),13,ink,rtl,true);
+            if(second)s.text(countdown,box(x,h*.53f-1,w-30,h*.46f),11,
+                widgetUrgent&&readable(timeAccent)>=4.5f?timeAccent:subdued,rtl);
+            const auto disc=blendLight(liveSky(widgetSample).stops[2],color(0xF6B561),widgetUrgent?.84f:.19f);
+            const float marker=rtl?w-15:15;
+            s.dot(marker,h*.5f,5.2f,ink);
+            s.dot(marker,h*.5f,4.25f,disc);
         }
     }
     if(!form&&(!card||!IsWindowVisible(card))&&(!panel||!IsWindowVisible(panel)))releaseDrawing();
@@ -509,7 +557,7 @@ static void showPanel() {
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor);
     const int nominalWidth = scale(panelWidth), nominalHeight = scale(panelHeight);
-    panelShrink = std::min({1.0f, float(monitor.rcWork.right - monitor.rcWork.left - 2) / nominalWidth,
+    panelShrink = std::min({popupZoom(settings.popupSize), float(monitor.rcWork.right - monitor.rcWork.left - 2) / nominalWidth,
         float(monitor.rcWork.bottom - monitor.rcWork.top - 2) / nominalHeight});
     const int width = int(nominalWidth * panelShrink) + 2, height = int(nominalHeight * panelShrink) + 2;
     int x = int(anchor.left + (anchor.right - anchor.left - width) / 2);
@@ -520,6 +568,7 @@ static void showPanel() {
     SetWindowPos(panel, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW);
     SetForegroundWindow(panel);
     SetFocus(panel);openPanelMotion();
+    InvalidateRect(widget,nullptr,FALSE);
     InvalidateRect(panel, nullptr, FALSE);
 }
 
@@ -600,6 +649,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 return 0;
             }
             case WM_LBUTTONDOWN:
+                if(window==widget){widgetDown=true;SetCapture(widget);InvalidateRect(widget,nullptr,FALSE);}
                 if(window==panel&&panelActionAt(l)){
                     panelDown=true;SetCapture(window);InvalidateRect(window,nullptr,FALSE);
                 }
@@ -607,7 +657,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_TIMER:
                 if(window==panel&&w==9){
                     InvalidateRect(panel,nullptr,FALSE);
-                    if(ease(panelEnter,500)==1&&ease(panelChanged,220)==1&&ease(dotChanged,155)==1)KillTimer(panel,9);
+                    if(ease(panelEnter,500)==1&&ease(panelChanged,510)==1&&ease(dotChanged,155)==1)KillTimer(panel,9);
                     return 0;
                 }
                 if(window==panel&&w==10){
@@ -633,6 +683,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_PRINTCLIENT: drawWidget(window, (HDC)w, window == panel); return 0;
             case WM_MOUSEACTIVATE: if (window == widget) return MA_NOACTIVATE; break;
             case WM_CAPTURECHANGED:
+                if(window==widget){widgetDown=false;InvalidateRect(widget,nullptr,FALSE);}
                 if(window==panel){panelDown=false;InvalidateRect(window,nullptr,FALSE);}
                 return 0;
             case WM_LBUTTONUP: {
@@ -641,6 +692,8 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     panelDown=false;ReleaseCapture();InvalidateRect(window,nullptr,FALSE);
                 }
                 if (window == widget) {
+                    if(widgetDown){widgetDown=false;ReleaseCapture();}
+                    InvalidateRect(widget,nullptr,FALSE);
                     if (!settings.valid() && !demo) showSettings();
                     else showPanel();
                 } else if (activate) showSettings();
@@ -657,7 +710,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 if (window == widget && host) DestroyWindow(host);
                 return 0;
             case WM_SHOWWINDOW:
-                if(window==panel&&!w){KillTimer(panel,8);KillTimer(panel,9);KillTimer(panel,10);}
+                if(window==panel&&!w){KillTimer(panel,8);KillTimer(panel,9);KillTimer(panel,10);InvalidateRect(widget,nullptr,FALSE);}
                 break;
             case WM_APP+22:
                 if(window==panel&&w<6){selectPanel(panelPick==int(w)?-1:int(w));panelMotion();}
@@ -727,12 +780,13 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     settings.adjustments[1]=settings.adjustments[4]=(l&0x10000)?7:0;
                     SYSTEMTIME date{};date.wYear=2027;date.wMonth=(l&0xff)==6?6:1;date.wDay=21;
                     date.wHour=(l&0x20000)?WORD((l>>24)&0x1f):w==2?3:12;
+                    date.wMinute=WORD((l>>8)&0x3f);
                     demoClock=seconds(date);scheduleDay=sampled=0;tick();
                     if(panel)InvalidateRect(panel,nullptr,FALSE);
                 }
                 return 0;
             case WM_APP + 12:
-                if(demo && w<=4) { previewSky=int(w); if(panel) InvalidateRect(panel,nullptr,FALSE); }
+                if(demo && w<=5) { previewSky=int(w); if(panel) InvalidateRect(panel,nullptr,FALSE); }
                 return 0;
             case WM_APP + 11:
                 if (demo && (w == 96 || w == 120 || w == 144 || w == 192)) {
@@ -886,7 +940,8 @@ static int runWidget(LPCWSTR preview) {
     widget = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, widgetClass, L"Awqat",
         WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
     if (!host || !widget) { CloseHandle(mutex); return 2; }
-    rounded(widget);
+    const DWORD corner=DWMWCP_DONOTROUND;
+    DwmSetWindowAttribute(widget,DWMWA_WINDOW_CORNER_PREFERENCE,&corner,sizeof(corner));
     if(takeover) {
         if(testUpdater()&&GetEnvironmentVariableW(L"AWQAT_TEST_FAIL_START",nullptr,0))return 16;
         const auto previousPlacement=previousSettingsPlacement(GetProcessId(incomingOld));
@@ -969,6 +1024,10 @@ extern "C" int awqat_run() {
         status=0;
         for(int i=0;i<ARRAYSIZE(minutes);++i)
             if(durationText(minutes[i],true)!=arabic[i]||durationText(minutes[i],false)!=english[i])status=1;
+        settings.arabic=true;
+        if(shortCountdown(59*60,false)!=L"بعد 59 د"||shortCountdown(130*60,false)!=L"بعد 2 س 10 د")status=1;
+        settings.arabic=false;
+        if(shortCountdown(59*60,false)!=L"In 59m"||shortCountdown(130*60,false)!=L"In 2h 10m")status=1;
     } else if (argc == 4 && (!wcscmp(argv[1], L"--calculate") || !wcscmp(argv[1], L"--compare-local")))
         status = calculateFile(argv[2], argv[3], !wcscmp(argv[1], L"--compare-local"));
     else if (argc == 5 && !wcscmp(argv[1], L"--calculate-zone")) {

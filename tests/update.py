@@ -50,7 +50,7 @@ def wait(check):
 
 
 baseline, candidate, scratch = map(Path, sys.argv[1:4])
-target_version = sys.argv[4] if len(sys.argv) > 4 else "v0.1.2"
+target_version = sys.argv[4] if len(sys.argv) > 4 else "v0.1.3"
 new = candidate.read_bytes()
 digest = hashlib.sha256(new).hexdigest()
 baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()

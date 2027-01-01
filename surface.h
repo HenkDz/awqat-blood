@@ -143,26 +143,63 @@ struct Surface {
 };
 
 static int previewSky=-1;
-static void paintSky(Surface &s,Box bounds,int64_t now,int fixedPhase=-1) {
-    static constexpr unsigned colors[5][3]={
-        {0x1B2450,0x4B4A86,0xB87A8C},{0x1F69B3,0x3E86C7,0x5DA3DA},{0x2F6BA8,0x6F93B0,0xD9A866},
-        {0x3B2A63,0xA84A68,0xE88F57},{0x0C1533,0x19264D,0x263768}};
-    static constexpr int prayers[]={0,2,3,4,5};
-    int phase=4; float blend=0;
-    for(int i=0;i<5;++i) {
-        const auto at=timetable[6+prayers[i]];
-        if(at && now>=at-1800) {
-            phase=(i+4)%5;
-            blend=std::clamp(float(now-(at-1800))/1800,0.f,1.f);
-        }
+struct SkyPaint { Ink stops[3]; float stars; };
+static Ink blendLight(Ink a,Ink b,float t) {
+    const auto channel=[&](float x,float y){return std::sqrt(x*x*(1-t)+y*y*t);};
+    return {channel(a.r,b.r),channel(a.g,b.g),channel(a.b,b.b),1};
+}
+static Ink blendSkyHue(Ink a,Ink b,float t) {
+    struct Hsv {float h,s,v;};
+    const auto hsv=[](Ink c){
+        const float hi=std::max({c.r,c.g,c.b}),lo=std::min({c.r,c.g,c.b}),d=hi-lo;
+        const float h=d==0?0:hi==c.r?(c.g-c.b)/d:hi==c.g?2+(c.b-c.r)/d:4+(c.r-c.g)/d;
+        return Hsv{std::fmod(h+6,6.f),hi==0?0:d/hi,hi};
+    };
+    auto left=hsv(a),right=hsv(b);
+    const auto cool=[](float h){return h>2.75f&&h<5.f;};
+    if(left.h<1.1f&&cool(right.h))left.h+=6;
+    else if(right.h<1.1f&&cool(left.h))right.h+=6;
+    else if(right.h-left.h>3)left.h+=6;
+    else if(left.h-right.h>3)right.h+=6;
+    const float h=std::fmod(left.h+(right.h-left.h)*t,6.f);
+    const float saturation=left.s+(right.s-left.s)*t;
+    const float value=left.v+(right.v-left.v)*t;
+    const auto channel=[&](float k){
+        return value*(1-saturation*std::clamp(std::min(k,4-k),0.f,1.f));
+    };
+    return {channel(std::fmod(5+h,6.f)),channel(std::fmod(3+h,6.f)),channel(std::fmod(1+h,6.f)),1};
+}
+static SkyPaint prayerSky(int prayer) {
+    static constexpr unsigned colors[6][3]={
+        {0x101E4B,0x292E68,0xC36F71},{0x67345B,0xAE5972,0xF4B06B},
+        {0x165C9F,0x277FC4,0x63B0E8},{0x194D86,0x386395,0xE4A56B},
+        {0x342351,0x91465F,0xEE9256},{0x09132F,0x182852,0x303B70}};
+    return {{color(colors[prayer][0]),color(colors[prayer][1]),color(colors[prayer][2])},
+        prayer==0?.62f:prayer==5?1.f:0.f};
+}
+static SkyPaint blendSky(SkyPaint a,SkyPaint b,float t) {
+    for(int i=0;i<3;++i)a.stops[i]=blendSkyHue(a.stops[i],b.stops[i],t);
+    a.stars+=(b.stars-a.stars)*t;
+    return a;
+}
+static SkyPaint liveSky(int64_t now) {
+    if(previewSky>=0)return prayerSky(previewSky);
+    int phase=5;float blend=0;
+    for(int i=0;i<6;++i) {
+        const auto at=timetable[6+i];
+        if(at&&now>=at-1500){phase=(i+5)%6;blend=std::clamp(float(now-(at-1500))/1500,0.f,1.f);}
     }
-    if(fixedPhase>=0||previewSky>=0) { phase=fixedPhase>=0?fixedPhase:previewSky; blend=0; }
+    return blendSky(prayerSky(phase),prayerSky((phase+1)%6),blend);
+}
+static void paintSky(Surface &s,Box bounds,SkyPaint sky) {
     D2D1_GRADIENT_STOP stops[3]{};
-    for(int i=0;i<3;++i) {
-        const auto a=color(colors[phase][i]), b=color(colors[(phase+1)%5][i]);
-        stops[i]={i*.5f,{a.r+(b.r-a.r)*blend,a.g+(b.g-a.g)*blend,a.b+(b.b-a.b)*blend,1}};
-    }
+    for(int i=0;i<3;++i)stops[i]={i*.5f,sky.stops[i]};
     s.gradient(bounds,stops,3);
-    const D2D1_GRADIENT_STOP shade[]={{0,color(0x08142C,.60f)},{.44f,color(0x08142C,.55f)},{1,color(0x08142C,0)}};
+    const D2D1_GRADIENT_STOP shade[]={{0,color(0x08142C,.57f)},{.46f,color(0x08142C,.49f)},{1,color(0x08142C,.05f)}};
     s.gradient(bounds,shade,3);
+    if(sky.stars>.01f)for(int i=0;i<24;++i) {
+        const float x=float((i*137+29)%353)/360,y=.38f+float((i*41+17)%103)/420;
+        s.dot(bounds.left+(bounds.right-bounds.left)*x,bounds.top+(bounds.bottom-bounds.top)*y,
+            i%5==0?1.05f:.58f,color(0xFFF2DA,sky.stars*(i%3==0?.52f:.31f)));
+    }
 }

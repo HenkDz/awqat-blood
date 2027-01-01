@@ -92,6 +92,7 @@ static const Hadith *cardHadith() {
 }
 
 static constexpr int cardWidth=420;
+static float cardZoom=1;
 static float cardActionY=132, cardQuoteHeight=0, cardQuoteWidth=372;
 static int cardHot,cardOldHot,cardDown;
 static ULONGLONG cardHoverAt;
@@ -107,12 +108,11 @@ static LPCWSTR cardButtonText(int id) {
 }
 static void drawCard(HWND window,HDC target) {
     RECT r{};GetClientRect(window,&r);
-    Surface s(target,r,float(dpi)/96);
+    Surface s(target,r,float(dpi)/96*cardZoom);
     if(!s.active)return;
     const bool rtl=settings.arabic;
     s.dc->Clear(paper());
-    const int phases[]={0,0,1,2,3,4};
-    paintSky(s,box(0,0,420,65),reminder.at,phases[reminder.prayer]);
+    paintSky(s,box(0,0,420,65),prayerSky(reminder.prayer));
     s.text(prayerTitle(reminder.prayer,reminder.at),box(18,10,384,46),24,color(0xFFFFFF),rtl,true);
     s.text(timeText(reminder.at),box(rtl?18:314,10,88,46),24,color(0xFFFFFF),false,true,false,false,true);
     s.text(encouragement(),box(18,77,384,47),15,contentInk(),rtl,false,true);
@@ -141,7 +141,7 @@ static void hoverCard(HWND window,int next) {
     InvalidateRect(window,nullptr,FALSE);
 }
 static int cardAt(LPARAM l) {
-    const float x=GET_X_LPARAM(l)*96.f/dpi,y=GET_Y_LPARAM(l)*96.f/dpi;
+    const float x=GET_X_LPARAM(l)*96.f/(dpi*cardZoom),y=GET_Y_LPARAM(l)*96.f/(dpi*cardZoom);
     for(int id:{going,later}) {
         if(id==later&&reminder.snoozes>=2)continue;
         const auto r=cardButton(id);
@@ -221,7 +221,6 @@ static void updateReminder(int64_t now) {
     const auto monitor = MonitorFromWindow(widget, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return;
-    const int width=scale(cardWidth);
     cardActionY=132; cardQuoteHeight=0; cardQuoteWidth=372;
     if(const auto item=cardHadith()) {
         const bool ar=settings.arabic||!*item->english;
@@ -254,7 +253,13 @@ static void updateReminder(int64_t now) {
         cardActionY=177+cardQuoteHeight;
     }
     cardHot=cardOldHot=cardDown=0;
-    const int height=scale(int(std::ceil(cardActionY+58)));
+    const int heightAtDefault=scale(int(std::ceil(cardActionY+58)));
+    const int margin=scale(12);
+    cardZoom=std::min({popupZoom(settings.reminderSize),
+        float(info.rcWork.right-info.rcWork.left-margin)/scale(cardWidth),
+        float(info.rcWork.bottom-info.rcWork.top-margin)/heightAtDefault});
+    const int width=int(std::round(scale(cardWidth)*cardZoom));
+    const int height=int(std::round(heightAtDefault*cardZoom));
     SetWindowPos(card, HWND_TOPMOST, info.rcWork.right-width-scale(12), info.rcWork.bottom-height-scale(12),
         width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(card, nullptr, TRUE);

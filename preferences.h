@@ -3,6 +3,7 @@
 enum PrefId { CityQuery=201, ManualPlace, Latitude, Longitude, ZoneChoice, MethodChoice, SchoolChoice,
     HighChoice, ApplyTimes, Advanced, NotifyChoice, MosqueChoice, HadithChoice, SoundChoice, Reminder,
     FridayReminder, BrowseSound, LanguageChoice, ThemeChoice, CountdownChoice, SecondsChoice, CompactChoice, StartupChoice, DailyChoice, CheckUpdate, InstallUpdate, VisitRepo,
+    PopupSizeChoice, ReminderSizeChoice,
     Offset=240, Nav=300, CityResult=400, Option=500 };
 enum class Part { Button, Switch, Number, Choice, Field, Row, Page };
 struct Hit { int id; Part kind; Box rect; std::wstring name; bool disabled=false; };
@@ -49,13 +50,15 @@ static bool storePreferences(const Settings &value) {
         prefError=tr(L"Could not save settings.",L"تعذر حفظ الإعدادات.");
         return false;
     }
-    const bool updateCard=settings.hadith!=value.hadith || settings.arabic!=value.arabic;
+    const bool resizeCard=settings.reminderSize!=value.reminderSize&&card&&IsWindowVisible(card);
+    const bool updateCard=settings.hadith!=value.hadith || settings.arabic!=value.arabic || resizeCard;
     if(settings.adhan && !value.adhan) stopSound();
     settings=value;
     if(updateCard && card) ShowWindow(card,SW_HIDE);
     if(!settings.notify || !settings.mosque) clearReminder();
     refreshZone(); refreshTheme();
     scheduleDay=0; sampled=0; tick(); layout();
+    if(resizeCard)updateReminder(reminderNow());
     prefError.clear();
     return true;
 }
@@ -225,6 +228,8 @@ static std::vector<std::wstring> optionsFor(int id) {
     if(id==SchoolChoice)return {tr(L"Standard",L"قياسي"),tr(L"Hanafi",L"حنفي")};
     if(id==HighChoice)return {tr(L"Middle of the night",L"منتصف الليل"),tr(L"One seventh",L"سبع الليل"),tr(L"Twilight angle",L"زاوية الشفق")};
     if(id==LanguageChoice)return {L"English",L"العربية"};
+    if(id==PopupSizeChoice||id==ReminderSizeChoice)
+        return {tr(L"Small",L"صغير"),tr(L"Standard",L"عادي"),tr(L"Large",L"كبير")};
     return {tr(L"Follow Windows",L"حسب ويندوز"),tr(L"Light",L"فاتح"),tr(L"Dark",L"داكن")};
 }
 static int selectedOption(int id) {
@@ -233,6 +238,8 @@ static int selectedOption(int id) {
     if(id==SchoolChoice)return draft.hanafi;
     if(id==HighChoice)return draft.rule;
     if(id==LanguageChoice)return settings.arabic;
+    if(id==PopupSizeChoice)return settings.popupSize;
+    if(id==ReminderSizeChoice)return settings.reminderSize;
     return settings.theme;
 }
 static int popupScroll;
@@ -362,6 +369,9 @@ static void paintPreferences(HWND window,HDC target) {
         row(SecondsChoice,Part::Switch,tr(L"Show seconds",L"عرض الثواني"),nullptr,!settings.countdown);
         row(CompactChoice,Part::Switch,tr(L"Smaller on the taskbar",L"حجم أصغر على شريط المهام"),tr(L"The widget takes less room.",L"تأخذ الأداة مساحة أقل."));
         row(StartupChoice,Part::Switch,tr(L"Start with Windows",L"التشغيل مع ويندوز"),nullptr,previewSettings);
+        y+=16;beginGroup(2);
+        row(PopupSizeChoice,Part::Choice,tr(L"Prayer panel size",L"حجم نافذة المواقيت"));
+        row(ReminderSizeChoice,Part::Choice,tr(L"Reminder card size",L"حجم بطاقة التذكير"));
     }
     if(prefPage==3) {
         beginGroup(3);
@@ -434,6 +444,8 @@ static void selectOption(int id,int option) {
         case HighChoice:draft.rule=option;break;
         case LanguageChoice:value.arabic=option==1;storePreferences(value);break;
         case ThemeChoice:value.theme=option;storePreferences(value);break;
+        case PopupSizeChoice:value.popupSize=option;storePreferences(value);break;
+        case ReminderSizeChoice:value.reminderSize=option;storePreferences(value);break;
     }
     previewTimes(); prefPopup=0; prefFocus=id; repaintPreferences();
 }

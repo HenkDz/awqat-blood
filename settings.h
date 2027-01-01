@@ -21,6 +21,7 @@ struct Settings {
     bool mosque = true, hadith = true;
     bool arabic = false, hanafi = false, notify = true, adhan = false;
     bool countdown = true, seconds = false, compact = false;
+    int popupSize = 1, reminderSize = 1;
     bool valid() const {
         return !place.empty() && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
             method >= 0 && method < ARRAYSIZE(methods);
@@ -50,6 +51,10 @@ static bool localWavePath(const std::wstring &path) {
 }
 
 static const wchar_t *adjustmentKeys[] = {L"Fajr", L"Shuruq", L"Dhuhr", L"Asr", L"Maghrib", L"Isha"};
+static float popupZoom(int size) {
+    constexpr float zoom[]={.86f,1.f,1.16f};
+    return zoom[size];
+}
 
 static Settings fromFields(Fields fields, bool original) {
     Settings value;
@@ -71,6 +76,8 @@ static Settings fromFields(Fields fields, bool original) {
     value.countdown = _wcsicmp(fields[L"ShowCountdown"].c_str(), L"False") != 0;
     value.seconds = !_wcsicmp(fields[L"ShowSeconds"].c_str(), L"True");
     value.compact = !_wcsicmp(fields[L"UseCompactMode"].c_str(), L"True");
+    value.popupSize = number(fields[L"PopupSize"],1,0,2);
+    value.reminderSize = number(fields[L"ReminderSize"],1,0,2);
     value.rule = number(fields[L"HighLatitude"], 0, 0, 2);
     value.hijri = number(fields[L"HijriAdjustment"], 0, -3, 3);
     value.theme = fields[L"Theme"] == L"Dark" ? 2 : fields[L"Theme"] == L"Light" ? 1 : 0;
@@ -169,6 +176,8 @@ static bool saveSettings(const Settings &value) {
     flag(L"ShowCountdown", value.countdown);
     flag(L"ShowSeconds", value.seconds);
     flag(L"UseCompactMode", value.compact);
+    put(L"PopupSize", std::to_wstring(value.popupSize));
+    put(L"ReminderSize", std::to_wstring(value.reminderSize));
     put(L"AdhanSound", value.adhan ? L"File" : L"None");
     put(L"AdhanSoundFile", value.wave);
     for (int i = 0; i < 6; ++i)

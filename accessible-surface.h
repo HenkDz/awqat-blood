@@ -34,13 +34,14 @@ public:
                 items.push_back({h.id,role,state,h.rect,h.name,value});
             }
         } else if(target==card) {
+            factor*=cardZoom;
             for(int id:{going,later})if(id!=later||reminder.snoozes<2)
                 items.push_back({id,ROLE_SYSTEM_PUSHBUTTON,0,cardButton(id),cardButtonText(id),{}});
         } else {
             if(target==panel)factor*=panelShrink;
             RECT r{};GetClientRect(window,&r);
             items.push_back({1,ROLE_SYSTEM_PUSHBUTTON,STATE_SYSTEM_FOCUSABLE,target==panel?panelAction():box(0,0,r.right/factor,r.bottom/factor),
-                target==panel?tr(L"Settings",L"الإعدادات"):summaryName,std::wstring(target==widget?summaryTime:L"")});
+                target==panel?tr(L"Settings",L"الإعدادات"):widgetName,std::wstring(target==widget?widgetTime+L" "+countdown:L"")});
             if(target==panel) {
                 prepareSky();
                 for(int i=0;i<6;++i) {
