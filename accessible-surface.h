@@ -35,12 +35,14 @@ public:
             }
         } else if(target==card) {
             factor*=cardZoom;
-            for(int id:{going,later})if(id!=later||reminder.snoozes<2)
+            if(reminder.early)items.push_back({0,ROLE_SYSTEM_STATICTEXT,STATE_SYSTEM_READONLY,box(18,10,324,91),
+                std::wstring(prayerTitle(reminder.prayer,reminder.at))+L" "+timeText(reminder.at),earlyCountdown(reminderNow())});
+            for(int id:{going,later})if(id!=later||cardHasLater())
                 items.push_back({id,ROLE_SYSTEM_PUSHBUTTON,0,cardButton(id),cardButtonText(id),{}});
         } else {
             if(target==panel)factor*=panelShrink;
             RECT r{};GetClientRect(window,&r);
-            items.push_back({1,ROLE_SYSTEM_PUSHBUTTON,STATE_SYSTEM_FOCUSABLE,target==panel?panelAction():box(0,0,r.right/factor,r.bottom/factor),
+            items.push_back({1,ROLE_SYSTEM_PUSHBUTTON,STATE_SYSTEM_FOCUSABLE|(target==panel&&panelGearFocus?STATE_SYSTEM_FOCUSED:0),target==panel?panelAction():box(0,0,r.right/factor,r.bottom/factor),
                 target==panel?tr(L"Settings",L"الإعدادات"):widgetName,std::wstring(target==widget?widgetTime+L" "+countdown:L"")});
             if(target==panel) {
                 prepareSky();

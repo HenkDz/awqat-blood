@@ -1,6 +1,7 @@
 """Exercise real update processes against a local HTTP server."""
 import ctypes as c
 from ctypes import wintypes as w
+from datetime import datetime, timezone
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,6 +19,7 @@ user.GetPropW.argtypes = [w.HWND, w.LPCWSTR]
 user.GetPropW.restype = w.HANDLE
 user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user.SendMessageW.argtypes = user.PostMessageW.argtypes
+user.IsWindowVisible.argtypes = [w.HWND]
 user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
 kernel = c.WinDLL("kernel32", use_last_error=True)
 kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
@@ -40,7 +42,7 @@ def image(pid):
         kernel.CloseHandle(handle)
 
 
-def window(pid=None, prop=None, folder=None):
+def window(pid=None, prop=None, folder=None, kind="Host"):
     found = []
 
     @walk
@@ -49,7 +51,7 @@ def window(pid=None, prop=None, folder=None):
         user.GetClassNameW(w.HWND(hwnd), name, len(name))
         process = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, c.byref(process))
-        if name.value == "AwqatBlood.Host" and (pid is None or process.value == pid):
+        if name.value == f"AwqatBlood.{kind}" and (pid is None or process.value == pid):
             if prop is not None and not user.GetPropW(hwnd, prop):
                 return True
             if folder is not None:
@@ -74,7 +76,7 @@ def wait(check):
 
 
 baseline, candidate, followup, scratch = (Path(arg).resolve() for arg in sys.argv[1:5])
-target_version = "v0.1.3"
+target_version = "v0.1.4"
 new = candidate.read_bytes()
 digest = hashlib.sha256(new).hexdigest()
 baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
@@ -128,10 +130,18 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
         env = dict(os.environ, AWQAT_TEST_PORT=str(server.server_port), LOCALAPPDATA=str(folder))
         if case == "failed start":
             env["AWQAT_TEST_FAIL_START"] = "1"
+        if case == "success":
+            now = datetime(2027, 1, 21, 16, 25, tzinfo=timezone.utc)
+            env["AWQAT_TEST_CLOCK"] = str(int(now.timestamp()) + 11644473600)
         old = subprocess.Popen([str(target.resolve()), "--preview", "en-dark-prefs-test"], env=env)
         test_key = fr"Software\AwqatBlood\UpdateTests\{old.pid}"
         try:
             hwnd = wait(lambda: window(old.pid))
+            if case == "success":
+                card = wait(lambda: window(old.pid, "EarlyMinutes", kind="Reminder"))
+                assert user.SendMessageW(card, 0x0111, 301, 0) == 0
+                state = config.with_suffix(".ini.reminders").read_text().splitlines()
+                assert any(line.startswith("4=") and int(line[2:]) & 2 for line in state), state
             user.PostMessageW(hwnd, 0x8015, 0, 0)
             wait(lambda: window(old.pid, "UpdateOffered"))
             assert len(seen) == 1, seen
@@ -155,12 +165,16 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
                     # Let the first updated process fetch and install the second build itself.
                     new = followup.read_bytes()
                     digest = hashlib.sha256(new).hexdigest()
-                    target_version = "v0.1.4"
+                    card = window(folder=folder, prop="EarlyMinutes", kind="Reminder")
+                    assert not card or not user.IsWindowVisible(card)
+                    target_version = "v0.1.5"
                     user.PostMessageW(restarted, 0x8015, 0, 0)
                     wait(lambda: user.GetPropW(restarted, "UpdateOffered"))
                     user.PostMessageW(restarted, 0x8015, 1, 0)
                     wait(lambda: not user.GetPropW(restarted, "UpdateReady"))
                     final = wait(lambda: window(prop="UpdateReady", folder=folder))
+                    card = window(folder=folder, prop="EarlyMinutes", kind="Reminder")
+                    assert not card or not user.IsWindowVisible(w.HWND(card))
                     assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
                     assert user.SendMessageW(final, 0x8015, 2, old.pid)
                     assert user.SendMessageW(final, 0x8015, 3, old.pid)

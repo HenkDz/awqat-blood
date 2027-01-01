@@ -25,7 +25,7 @@ The taskbar shows the next prayer, its time and a countdown. You can choose the 
 
 ![The taskbar widget at rest, on hover, in the final 15 minutes and at night, in Arabic dark mode and English light mode](docs/images/taskbar.png)
 
-Optional reminders can encourage you to pray at the mosque and show a hadith.
+An early reminder shows the time left and can gently pulse the taskbar. The prayer-time card can encourage you to go to the mosque and show a hadith.
 
 <img src="docs/images/card.png" width="420" alt="Arabic Asr reminder card with a hadith about praying in congregation and buttons to dismiss or snooze">
 
@@ -45,7 +45,7 @@ In an x64 Visual Studio Developer PowerShell with the Windows SDK, Clang and BLO
 
 ## بالعربية
 
-أداة لشريط المهام في ويندوز 11 تعرض الصلاة التالية، والوقت المتبقي، ومواقيت اليوم والتاريخ الهجري. اختر أي صلاة في اللوحة لترى سماءها. يمكنك تغيير حجم اللوحة وبطاقة التذكير، وتفعيل التذكير بالذهاب إلى المسجد.
+أداة لشريط المهام في ويندوز 11 تعرض الصلاة التالية، والوقت المتبقي، ومواقيت اليوم والتاريخ الهجري. اختر أي صلاة في اللوحة لترى سماءها. تعرض بطاقة التذكير المبكر الوقت المتبقي، ويمكن أن يومض شريط المهام بلطف. يمكنك تغيير حجم اللوحة والبطاقة، وتفعيل التذكير بالذهاب إلى المسجد.
 
 نزّل **Awqat.exe** من [صفحة الإصدارات](https://github.com/HenkDz/awqat-blood/releases/latest)، واحفظه في مجلد يمكنك الكتابة فيه. اختر المدينة وطريقة الحساب، ثم قارن المواقيت مع مسجدك قبل الاعتماد على التذكيرات.
 

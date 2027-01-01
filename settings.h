@@ -18,7 +18,7 @@ struct Settings {
     std::wstring place, wave, zone;
     double lat = NAN, lon = NAN;
     int method = -1, rule = 0, ahead = 10, fridayAhead = 30, adjustments[6]{}, hijri = 0, theme = 0;
-    bool mosque = true, hadith = true;
+    bool mosque = true, hadith = true, flash = true;
     bool arabic = false, hanafi = false, notify = true, adhan = false;
     bool countdown = true, seconds = false, compact = false;
     int popupSize = 1, reminderSize = 1;
@@ -72,6 +72,7 @@ static Settings fromFields(Fields fields, bool original) {
     value.fridayAhead = number(fields[L"FridayReminder"], 30, 0, 120);
     value.mosque = _wcsicmp(fields[L"MosqueEncouragement"].c_str(), L"False") != 0;
     value.hadith = _wcsicmp(fields[L"ReminderHadith"].c_str(), L"False") != 0;
+    value.flash = _wcsicmp(fields[L"ReminderFlash"].c_str(), L"False") != 0;
     value.notify = _wcsicmp(fields[L"Notify"].c_str(), L"False") != 0;
     value.countdown = _wcsicmp(fields[L"ShowCountdown"].c_str(), L"False") != 0;
     value.seconds = !_wcsicmp(fields[L"ShowSeconds"].c_str(), L"True");
@@ -166,6 +167,7 @@ static bool saveSettings(const Settings &value) {
     put(L"School", value.hanafi ? L"Hanafi" : L"Standard");
     put(L"DisplayLanguage", value.arabic ? L"ar" : L"en");
     put(L"NotificationDistance", std::to_wstring(value.ahead));
+    put(L"ReminderFlash", value.flash ? L"True" : L"False");
     put(L"FridayReminder", std::to_wstring(value.fridayAhead));
     flag(L"MosqueEncouragement", value.mosque);
     flag(L"ReminderHadith", value.hadith);

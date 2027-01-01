@@ -3,7 +3,7 @@
 enum PrefId { CityQuery=201, ManualPlace, Latitude, Longitude, ZoneChoice, MethodChoice, SchoolChoice,
     HighChoice, ApplyTimes, Advanced, NotifyChoice, MosqueChoice, HadithChoice, SoundChoice, Reminder,
     FridayReminder, BrowseSound, LanguageChoice, ThemeChoice, CountdownChoice, SecondsChoice, CompactChoice, StartupChoice, DailyChoice, CheckUpdate, InstallUpdate, VisitRepo,
-    PopupSizeChoice, ReminderSizeChoice,
+    PopupSizeChoice, ReminderSizeChoice, FlashChoice,
     Offset=240, Nav=300, CityResult=400, Option=500 };
 enum class Part { Button, Switch, Number, Choice, Field, Row, Page };
 struct Hit { int id; Part kind; Box rect; std::wstring name; bool disabled=false; };
@@ -211,6 +211,7 @@ static bool readSwitch(int id) {
     switch(id){
         case NotifyChoice:return settings.notify; case MosqueChoice:return settings.mosque;
         case HadithChoice:return settings.hadith; case SoundChoice:return settings.adhan;
+        case FlashChoice:return settings.flash;
         case CountdownChoice:return settings.countdown; case SecondsChoice:return settings.seconds;
         case DailyChoice:return dailyUpdates(); case CompactChoice:return settings.compact; case StartupChoice:return !previewSettings&&startup();
         default:return false;
@@ -354,9 +355,10 @@ static void paintPreferences(HWND window,HDC target) {
         }
     } else if(prefPage==1) {
         beginGroup(3);
-        row(NotifyChoice,Part::Switch,tr(L"Windows notifications",L"إشعارات ويندوز"),tr(L"Turns prayer alerts on or off.",L"تشغيل تنبيهات الصلاة أو إيقافها."));
+        row(NotifyChoice,Part::Switch,tr(L"Prayer alerts",L"تنبيهات الصلاة"),tr(L"Shows reminders before and at prayer time.",L"عرض التذكير قبل الصلاة وعند دخول وقتها."));
         row(MosqueChoice,Part::Switch,tr(L"Encourage mosque prayer",L"التشجيع على صلاة الجماعة"),tr(L"Shows a card when alerts are on.",L"عرض بطاقة المسجد عند تشغيل التنبيهات."));
         row(HadithChoice,Part::Switch,tr(L"Hadith on the reminder",L"عرض حديث في التذكير"));
+        row(FlashChoice,Part::Switch,tr(L"Taskbar pulse",L"وميض شريط المهام"));
         y+=16;beginGroup(2);
         row(Reminder,Part::Number,tr(L"Early reminder (min)",L"التذكير المبكر (دقيقة)"));row(FridayReminder,Part::Number,tr(L"Friday reminder (min)",L"تذكير الجمعة (دقيقة)"));
         y+=16;beginGroup(2);
@@ -489,6 +491,7 @@ static void activate(const Hit &h,float x=-1) {
         case NotifyChoice:value.notify=!value.notify;storePreferences(value);break;
         case MosqueChoice:value.mosque=!value.mosque;storePreferences(value);break;
         case HadithChoice:value.hadith=!value.hadith;storePreferences(value);break;
+        case FlashChoice:value.flash=!value.flash;storePreferences(value);break;
         case SoundChoice:value.adhan=!value.adhan;storePreferences(value);break;
         case CountdownChoice:value.countdown=!value.countdown;storePreferences(value);break;
         case SecondsChoice:value.seconds=!value.seconds;storePreferences(value);break;

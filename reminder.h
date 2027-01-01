@@ -1,17 +1,57 @@
 #include "hadith.h"
 static constexpr UINT_PTR reminderTimer = 3, audioTimer = 4;
 static constexpr int going = 301, later = 302;
-static bool reminderTest, previewPresentation;
+static bool reminderTest, previewPresentation, persistentEarlyTest, earlyAccent;
 static int previewHadith = -1;
 static int64_t testNow;
 static struct Reminder {
     int prayer = 0, snoozes = 0;
     int64_t at = 0, due = 0;
     bool deferred = false;
+    bool early = false;
 } reminder;
+static int64_t earlyDay, earlyAt;
+static int earlyPrayer = -1;
+enum EarlyState { EarlyShown=1, EarlyDismissed=2, EarlyQuietNotice=4, EarlyPulsed=8, EarlyAcknowledged=16, EarlyCompleted=32 };
+static unsigned earlyState;
+static ULONGLONG pulseStart, previewClockStart;
+static constexpr UINT_PTR pulseTimer=11;
 
+static std::wstring earlySection() { return std::to_wstring(earlyDay / secondsPerDay); }
+static std::wstring earlyFile() { return configPath + L".reminders"; }
+static void recordEarly(unsigned flag) {
+    if (earlyState & flag) return;
+    earlyState |= flag;
+    if(!demo || persistentEarlyTest)
+        WritePrivateProfileStringW(earlySection().c_str(), std::to_wstring(earlyPrayer).c_str(),
+            std::to_wstring(earlyState).c_str(), earlyFile().c_str());
+}
+static void stopPulse(bool acknowledge=false) {
+    if(acknowledge && earlyAccent)recordEarly(EarlyAcknowledged);
+    if(pulseStart) {
+        pulseStart=0;
+        KillTimer(widget,pulseTimer);
+    }
+    if(persistentEarlyTest)RemovePropW(widget,L"EarlyPulse");
+    InvalidateRect(widget,nullptr,FALSE);
+}
+static void armPulse() {
+    if(!settings.flash || (earlyState & (EarlyPulsed|EarlyAcknowledged)))return;
+    recordEarly(EarlyPulsed);
+    if(animateUI()) {
+        pulseStart=GetTickCount64();
+        if(!SetTimer(widget,pulseTimer,30,nullptr))pulseStart=0;
+    }
+    if(persistentEarlyTest && pulseStart)SetPropW(widget,L"EarlyPulse",reinterpret_cast<HANDLE>(1));
+    InvalidateRect(widget,nullptr,FALSE);
+}
+
+static int64_t previewClock() {
+    return demoClock+(previewClockStart?int64_t((GetTickCount64()-previewClockStart)/1000):0);
+}
 static int64_t reminderNow() {
     if (testNow) return testNow;
+    if (demoClock) return previewClock();
     FILETIME clock;
     GetSystemTimeAsFileTime(&clock);
     return seconds(clock);
@@ -22,9 +62,18 @@ static int leadMinutes(int prayer, int64_t at) { return friday(prayer, at) ? set
 static LPCWSTR prayerTitle(int prayer, int64_t at) {
     return friday(prayer, at) ? tr(L"Jumu’ah", L"الجمعة") : names[settings.arabic][prayer];
 }
+static std::wstring durationText(int64_t minutes,bool rtl);
+static LPCWSTR earlyEncouragement() {
+    return friday(reminder.prayer,reminder.at) ?
+        tr(L"Make wudu and head to the mosque for Jumu’ah.",L"توضّأ وتوجّه إلى المسجد لصلاة الجمعة.") :
+        tr(L"Make wudu and head to the mosque for prayer.",L"توضّأ وتوجّه إلى المسجد للصلاة.");
+}
+static std::wstring earlyCountdown(int64_t now) {
+    return durationText(std::max<int64_t>(1,(reminder.at-now+59)/60),settings.arabic);
+}
 
-static void quietNotice(int prayer, int64_t at, const std::wstring &text) {
-    if (!trayReady) return;
+static bool quietNotice(int prayer, int64_t at, const std::wstring &text) {
+    if (!trayReady) return false;
     auto notice = tray;
     notice.uFlags = NIF_INFO;
     notice.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
@@ -33,6 +82,7 @@ static void quietNotice(int prayer, int64_t at, const std::wstring &text) {
     wcsncpy_s(notice.szInfo, text.c_str(), _TRUNCATE);
     const BOOL accepted = Shell_NotifyIconW(NIM_MODIFY, &notice);
     if (reminderTest && accepted) SetPropW(host, L"NoticeAccepted", (HANDLE)1);
+    return accepted != FALSE;
 }
 
 static bool presentation() {
@@ -78,7 +128,7 @@ static LPCWSTR encouragement() {
 static void updateReminder(int64_t now);
 
 static const Hadith *cardHadith() {
-    if (!settings.hadith) return nullptr;
+    if (reminder.early || !settings.hadith) return nullptr;
     if (reminderTest && previewHadith >= 0) return &hadiths[previewHadith];
     const auto use = friday(reminder.prayer, reminder.at) ? HadithUse::Friday :
         reminder.prayer == 0 || reminder.prayer == 5 ? HadithUse::DawnNight : HadithUse::General;
@@ -94,15 +144,19 @@ static const Hadith *cardHadith() {
 static constexpr int cardWidth=420;
 static float cardZoom=1;
 static float cardActionY=132, cardQuoteHeight=0, cardQuoteWidth=372;
+static float reminderWidth() { return reminder.early?360.f:cardWidth; }
+static bool cardHasLater() { return !reminder.early && reminder.snoozes<2; }
 static int cardHot,cardOldHot,cardDown;
 static ULONGLONG cardHoverAt;
 static Box cardButton(int id) {
+    if(reminder.early) return box(settings.arabic?16:252,cardActionY,92,36);
     const bool primary=id==going, single=reminder.snoozes>=2;
     const float width=single?388:primary?208:170;
     const float x=single?16:primary?16:234;
     return box(settings.arabic?cardWidth-x-width:x,cardActionY,width,42);
 }
 static LPCWSTR cardButtonText(int id) {
+    if(reminder.early) return tr(L"Okay",L"حسنًا");
     return id==going?tr(L"I’m going to the mosque",L"ذاهب إلى المسجد"):
         tr(L"Remind me in 5 minutes",L"ذكّرني بعد 5 دقائق");
 }
@@ -112,10 +166,15 @@ static void drawCard(HWND window,HDC target) {
     if(!s.active)return;
     const bool rtl=settings.arabic;
     s.dc->Clear(paper());
-    paintSky(s,box(0,0,420,65),prayerSky(reminder.prayer));
-    s.text(prayerTitle(reminder.prayer,reminder.at),box(18,10,384,46),24,color(0xFFFFFF),rtl,true);
-    s.text(timeText(reminder.at),box(rtl?18:314,10,88,46),24,color(0xFFFFFF),false,true,false,false,true);
-    s.text(encouragement(),box(18,77,384,47),15,contentInk(),rtl,false,true);
+    const float width=reminderWidth();
+    paintSky(s,box(0,0,width,65),prayerSky(reminder.prayer));
+    s.text(prayerTitle(reminder.prayer,reminder.at),box(18,10,width-36,46),24,color(0xFFFFFF),rtl,true);
+    s.text(timeText(reminder.at),box(rtl?18:width-106,10,88,46),24,color(0xFFFFFF),false,true,false,false,true);
+    if(reminder.early) {
+        s.text(earlyCountdown(reminderNow()),box(18,74,width-36,27),15,contentInk(),rtl,true);
+        if(settings.mosque)
+            s.text(earlyEncouragement(),box(18,104,width-36,40),15,quietInk(),rtl,false,true);
+    } else s.text(encouragement(),box(18,77,384,47),15,contentInk(),rtl,false,true);
     if(const auto item=cardHadith()) {
         const bool ar=rtl||!*item->english;
         s.stroke(18,126,402,126,controlInk());
@@ -123,8 +182,8 @@ static void drawCard(HWND window,HDC target) {
         s.text(rtl?item->sourceAr:item->sourceEn,box(20,147+cardQuoteHeight,380,22),12,quietInk(),rtl);
     }
     for(int id:{going,later}) {
-        if(id==later&&reminder.snoozes>=2)continue;
-        const bool down=cardDown==id, primary=id==going;
+        if(id==later&&!cardHasLater())continue;
+        const bool down=cardDown==id, primary=id==going&&!reminder.early;
         const auto b=down?pressBox(cardButton(id)):cardButton(id);
         const float elapsed=float(GetTickCount64()-cardHoverAt);
         const float hover=id==cardHot?std::min(1.f,elapsed/100):id==cardOldHot?1-std::min(1.f,elapsed/150):0;
@@ -143,7 +202,7 @@ static void hoverCard(HWND window,int next) {
 static int cardAt(LPARAM l) {
     const float x=GET_X_LPARAM(l)*96.f/(dpi*cardZoom),y=GET_Y_LPARAM(l)*96.f/(dpi*cardZoom);
     for(int id:{going,later}) {
-        if(id==later&&reminder.snoozes>=2)continue;
+        if(id==later&&!cardHasLater())continue;
         const auto r=cardButton(id);
         if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return id;
     }
@@ -177,8 +236,12 @@ static LRESULT CALLBACK reminderProcedure(HWND window, UINT message, WPARAM w, L
         }
         case WM_COMMAND:
             if (!reminder.at || !IsWindowVisible(window)) return 0;
-            if (LOWORD(w) == going) { stopSound(); clearReminder(); }
-            if (LOWORD(w) == later && reminder.snoozes < 2) {
+            if (LOWORD(w) == going) {
+                if(reminder.early) { recordEarly(EarlyDismissed);stopPulse(true); }
+                else stopSound();
+                clearReminder();
+            }
+            if (LOWORD(w) == later && cardHasLater()) {
                 stopSound();
                 ++reminder.snoozes;
                 reminder.due = reminderNow() + 300;
@@ -195,14 +258,22 @@ static LRESULT CALLBACK reminderProcedure(HWND window, UINT message, WPARAM w, L
 static void updateReminder(int64_t now) {
     KillTimer(host, reminderTimer);
     if (!reminder.at) return;
+    if (reminder.early && now >= reminder.at) { clearReminder(); return; }
+    if (persistentEarlyTest && card)
+        SetPropW(card,L"EarlyMinutes",reinterpret_cast<HANDLE>(reminder.early?(reminder.at-now+59)/60:0));
     const bool quiet = presentation();
     if (quiet) {
-        if (!reminder.deferred && now >= reminder.due) {
+        if(reminder.early && pulseStart)stopPulse();
+        if (reminder.early && !(earlyState & EarlyQuietNotice) && trayReady) {
+            auto text=earlyCountdown(now);
+            if(settings.mosque) text+=L". "+std::wstring(earlyEncouragement());
+            if(quietNotice(reminder.prayer,reminder.at,text))recordEarly(EarlyQuietNotice);
+        } else if (!reminder.early && !reminder.deferred && now >= reminder.due) {
             reminder.deferred = true;
             quietNotice(reminder.prayer, reminder.at, tr(L"It’s time to pray.", L"حان وقت الصلاة."));
         }
         if (card) ShowWindow(card, SW_HIDE);
-        stopSound();
+        if(!reminder.early)stopSound();
     }
     if (reminder.deferred && now - reminder.at >= 1200) { clearReminder(); return; }
     if (now < reminder.due || quiet) {
@@ -210,18 +281,24 @@ static void updateReminder(int64_t now) {
         SetTimer(host, reminderTimer, UINT(now < reminder.due ? (reminder.due - now) * 1000 : 2000), nullptr);
         return;
     }
-    if (card && IsWindowVisible(card)) return;
+    if (card && IsWindowVisible(card)) {
+        if(reminder.early) {armPulse();InvalidateRect(card,nullptr,FALSE);}
+        return;
+    }
     if (!card) {
         card = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, cardClass,
             tr(L"Prayer reminder", L"تذكير بالصلاة"), WS_POPUP | WS_BORDER,
             0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
         if (!card) return;
         rounded(card);
+        if(persistentEarlyTest && reminder.early)
+            SetPropW(card,L"EarlyMinutes",reinterpret_cast<HANDLE>((reminder.at-now+59)/60));
     }
     const auto monitor = MonitorFromWindow(widget, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) return;
-    cardActionY=132; cardQuoteHeight=0; cardQuoteWidth=372;
+    cardActionY=reminder.early?(settings.mosque?147.f:107.f):132.f;
+    cardQuoteHeight=0; cardQuoteWidth=372;
     if(const auto item=cardHadith()) {
         const bool ar=settings.arabic||!*item->english;
         const auto dc=GetDC(card); RECT sample{0,0,4,4};
@@ -253,32 +330,53 @@ static void updateReminder(int64_t now) {
         cardActionY=177+cardQuoteHeight;
     }
     cardHot=cardOldHot=cardDown=0;
-    const int heightAtDefault=scale(int(std::ceil(cardActionY+58)));
+    const int heightAtDefault=scale(int(std::ceil(cardActionY+(reminder.early?48:58))));
     const int margin=scale(12);
     cardZoom=std::min({popupZoom(settings.reminderSize),
-        float(info.rcWork.right-info.rcWork.left-margin)/scale(cardWidth),
+        float(info.rcWork.right-info.rcWork.left-margin)/scale(int(reminderWidth())),
         float(info.rcWork.bottom-info.rcWork.top-margin)/heightAtDefault});
-    const int width=int(std::round(scale(cardWidth)*cardZoom));
+    const int width=int(std::round(scale(int(reminderWidth()))*cardZoom));
     const int height=int(std::round(heightAtDefault*cardZoom));
     SetWindowPos(card, HWND_TOPMOST, info.rcWork.right-width-scale(12), info.rcWork.bottom-height-scale(12),
         width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if(reminder.early)armPulse();
     InvalidateRect(card, nullptr, TRUE);
 }
 
-static void notifyPrayer(int prayer, bool before, int64_t at, int64_t now) {
+static void syncEarly(int prayer,int64_t at,int64_t day,int64_t now,int64_t &wake) {
+    if(earlyAt && now>=earlyAt && (earlyState & EarlyShown))recordEarly(EarlyCompleted);
+    const bool eligible=at>now && settings.notify && (!demo || reminderTest);
+    if(eligible && (day!=earlyDay || prayer!=earlyPrayer)) {
+        if(pulseStart)stopPulse();
+        earlyDay=day;earlyPrayer=prayer;
+        earlyState=(!demo || persistentEarlyTest)?
+            GetPrivateProfileIntW(earlySection().c_str(),std::to_wstring(prayer).c_str(),0,earlyFile().c_str()):0;
+    }
+    if(eligible)earlyAt=at;
+    const int lead=eligible?leadMinutes(prayer,at):0;
+    const bool accent=lead && !(earlyState & EarlyCompleted) && ((earlyState & EarlyShown) || at-lead*60<=now);
+    if(earlyAccent!=accent) {earlyAccent=accent;stopPulse();}
+    if(!settings.flash && pulseStart)stopPulse();
+    if(lead && !(earlyState & (EarlyDismissed|EarlyCompleted))) {
+        const auto target=at-lead*60;
+        if(target<=now || (earlyState & EarlyShown)) {
+            recordEarly(EarlyShown);
+            if(!reminder.early || reminder.at!=at || reminder.prayer!=prayer) {
+                clearReminder();
+                reminder={prayer,0,at,0,false,true};
+            }
+            wake=std::min(wake,at);
+            updateReminder(now);
+            return;
+        }
+        wake=std::min(wake,target);
+    }
+    if(reminder.early)clearReminder();
+}
+
+static void notifyPrayer(int prayer, int64_t at, int64_t now) {
     if (prayer == 1 || (demo && !reminderTest)) return;
-    if (before && settings.notify) {
-        const int lead = leadMinutes(prayer, at);
-        const auto minutes = std::to_wstring(lead);
-        auto text = std::wstring(prayerTitle(prayer, at)) + tr(L" in ", L" بعد ");
-        if (!settings.arabic) text += minutes + L" min.";
-        else if (lead == 1) text += L"دقيقة.";
-        else if (lead == 2) text += L"دقيقتين.";
-        else text += minutes + (lead % 100 >= 3 && lead % 100 <= 10 ? L" دقائق." : L" دقيقة.");
-        if (settings.mosque) text += tr(L" Save your work, make wudu, and head to the mosque.",
-                                       L" احفظ عملك، توضّأ، وتوجّه إلى المسجد.");
-        quietNotice(prayer, at, text);
-    } else if (!before) {
+        if(reminder.early)clearReminder();
         const bool quiet = presentation();
         if (settings.notify && settings.mosque) {
             reminder = {prayer, 0, at, at, false};
@@ -292,5 +390,4 @@ static void notifyPrayer(int prayer, bool before, int64_t at, int64_t now) {
                 if (reminderTest) SetPropW(host, L"AudioStarted", (HANDLE)1);
             }
         }
-    }
 }

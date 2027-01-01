@@ -115,7 +115,7 @@ static DWORD WINAPI updateWork(void *arg) {
 }
 static bool canRestart() {
     if(demo)return testUpdater();
-    if(reminder.at||!sampled||!settings.valid())return false;
+    if((reminder.at&&!reminder.early)||!sampled||!settings.valid())return false;
     FILETIME time;GetSystemTimeAsFileTime(&time);
     const auto now=seconds(time);
     if(civilDay(now)!=scheduleDay)return false;

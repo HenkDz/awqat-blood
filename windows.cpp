@@ -173,7 +173,7 @@ static RECT widgetRect{};
 static float panelShrink = 1.0f;
 
 static HICON icon;
-static int64_t shownDay, sampled, scheduleDay, announced[18][2];
+static int64_t shownDay, sampled, scheduleDay, demoClock, announced[18];
 static int nextIndex = -1;
 static int64_t timetable[18];
 static std::wstring summaryName, summaryTime, countdown, panelKey, widgetName, widgetTime;
@@ -248,29 +248,20 @@ static LRESULT surfaceAccessible(HWND,WPARAM);
 #include "updater.h"
 
 static void prayerEvent(int prayer, int64_t at, int64_t previous, int64_t now, int64_t &wake,
-    int64_t (&record)[2]) {
-    if (!at || prayer == 1) return;
-    const int ahead = leadMinutes(prayer, at);
-    for (int p = 0; p < 2; ++p) {
-        if (p ? !settings.notify && !settings.adhan : !settings.notify || !ahead) continue;
-        const int64_t target = at - (p ? 0 : ahead * 60);
-        if (target > now) wake = std::min(wake, target);
-        if (!previous || target <= previous || target > now || now - target >= 60) continue;
-        bool sent = record[p] == at;
-        for (const auto &other : announced) if (other[p] == at) sent = true;
-        if (!sent) {
-            record[p] = at;
-            notifyPrayer(prayer, !p, at, now);
-        }
-    }
+    int64_t &record) {
+    if (!at || prayer == 1 || (!settings.notify && !settings.adhan)) return;
+    if (at > now) wake = std::min(wake,at);
+    if ((!previous && !(reminder.early && reminder.at==at)) || at<=previous || at>now ||
+        now-at>=60 || std::find(std::begin(announced),std::end(announced),at)!=std::end(announced)) return;
+    record=at;
+    notifyPrayer(prayer,at,now);
 }
 
-static int64_t demoClock;
 static void tick() {
     KillTimer(host, timeTimer);
     FILETIME clock;
     GetSystemTimePreciseAsFileTime(&clock);
-    const int64_t now = demoClock?demoClock:seconds(clock), day = civilDay(now);
+    const int64_t now = demoClock?previewClock():seconds(clock), day = civilDay(now);
     if (day != scheduleDay) {
         scheduleDay = day;
         for (int i = 0; i < 3; ++i) {
@@ -315,8 +306,15 @@ static void tick() {
         }
     }
     int64_t wake = remaining && settings.seconds ? now + 1 : now + 60 - now % 60;
-    for (int i = 0; i < ARRAYSIZE(timetable); ++i)
+    int early=-1;
+    for (int i = 0; i < ARRAYSIZE(timetable); ++i) {
         prayerEvent(i % 6, timetable[i], sampled, now, wake, announced[i]);
+        if(i%6!=1 && timetable[i]>now && (early<0 || timetable[i]<timetable[early]))early=i;
+    }
+    if(!demo || persistentEarlyTest) {
+        if(early>=0)syncEarly(early%6,timetable[early],day+(early/6-1)*secondsPerDay,now,wake);
+        else syncEarly(0,0,day,now,wake);
+    }
     sampled = now;
     ULARGE_INTEGER precise;
     precise.LowPart = clock.dwLowDateTime;
@@ -584,8 +582,13 @@ static void drawWidget(HWND window,HDC target,bool isPanel) {
         s.dc->Clear(material);
         const float hover=widgetHoverAmount();
         const bool open=panel&&IsWindowVisible(panel);
-        const float blend=widgetDown?.20f:open?.13f:hover*.11f;
-        const auto overlay=color(darkPlate?0xFFFFFF:0x000000,blend);
+        float blend=widgetDown?.20f:open?.13f:hover*.11f;
+        auto tint=darkPlate?0xFFFFFF:0x000000;
+        if(settings.flash && earlyAccent && !(earlyState & EarlyAcknowledged)) {
+            tint=darkPlate?0xD78A29:0xD98F2A;
+            blend+=pulseStart?.14f+.24f*(.5f+.5f*std::cos(float(GetTickCount64()-pulseStart)*.005235988f)):.20f;
+        }
+        const auto overlay=color(tint,blend);
         if(blend>0)s.fill(box(1,1,w-2,h-2),overlay,7);
         const auto plate=mixInk(material,overlay,blend);
         const float background=luminance(plate);
@@ -606,9 +609,10 @@ static void drawWidget(HWND window,HDC target,bool isPanel) {
                 second?taskbarTextWidth(countdown,taskbarDetailSize):0.f);
             const float left=std::max(2.f,(w-textWidth-taskbarCurveWidth-6)/2);
             const float textLeft=rtl?left:left+taskbarCurveWidth+6;
-            s.text(lead,box(textLeft,second?1:0,textWidth+1,second?h*.52f:h),taskbarTitleSize,ink,rtl);
+            s.text(lead,box(textLeft,second?1:0,textWidth+1,second?h*.52f:h),taskbarTitleSize,
+                !second && earlyAccent && readable(timeAccent)>=4.5f?timeAccent:ink,rtl);
             if(second)s.text(countdown,box(textLeft,h*.49f,textWidth+1,h*.51f),taskbarDetailSize,
-                widgetUrgent&&readable(timeAccent)>=4.5f?timeAccent:subdued,rtl);
+                (widgetUrgent||earlyAccent)&&readable(timeAccent)>=4.5f?timeAccent:subdued,rtl);
             drawTaskbarSun(s,rtl?left+textWidth+6:left,(h-18)*.5f,plate,darkPlate);
         }
     }
@@ -639,7 +643,7 @@ static void showPanel() {
     }
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor);
-    const int nominalWidth = scale(panelWidth), nominalHeight = scale(panelHeight);
+    const int nominalWidth = scale(panelWidth), nominalHeight = scale(previewNoVerse?590:panelHeight);
     panelShrink = std::min({popupZoom(settings.popupSize), float(monitor.rcWork.right - monitor.rcWork.left - 2) / nominalWidth,
         float(monitor.rcWork.bottom - monitor.rcWork.top - 2) / nominalHeight});
     const int width = int(nominalWidth * panelShrink) + 2, height = int(nominalHeight * panelShrink) + 2;
@@ -733,11 +737,17 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             }
             case WM_LBUTTONDOWN:
                 if(window==widget){widgetDown=true;SetCapture(widget);InvalidateRect(widget,nullptr,FALSE);}
+                if(window==panel && panelGearFocus){panelGearFocus=false;InvalidateRect(window,nullptr,FALSE);}
                 if(window==panel&&panelActionAt(l)){
                     panelDown=true;SetCapture(window);InvalidateRect(window,nullptr,FALSE);
                 }
                 return 0;
             case WM_TIMER:
+                if(window==widget && w==pulseTimer) {
+                    if(GetTickCount64()-pulseStart>=12000) stopPulse();
+                    else InvalidateRect(widget,nullptr,FALSE);
+                    return 0;
+                }
                 if(window==panel&&w==9){
                     InvalidateRect(panel,nullptr,FALSE);
                     if(ease(panelEnter,500)==1&&ease(panelChanged,510)==1&&ease(dotChanged,155)==1)KillTimer(panel,9);
@@ -775,6 +785,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     panelDown=false;ReleaseCapture();InvalidateRect(window,nullptr,FALSE);
                 }
                 if (window == widget) {
+                    if(earlyAccent)stopPulse(true);
                     if(widgetDown){widgetDown=false;ReleaseCapture();}
                     InvalidateRect(widget,nullptr,FALSE);
                     if (!settings.valid() && !demo) showSettings();
@@ -795,22 +806,34 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_SHOWWINDOW:
                 if(window==panel&&!w){KillTimer(panel,8);KillTimer(panel,9);KillTimer(panel,10);InvalidateRect(widget,nullptr,FALSE);}
                 break;
+            case WM_KILLFOCUS:
+                if(window==panel && panelGearFocus)InvalidateRect(panel,nullptr,FALSE);
+                break;
             case WM_APP+22:
                 if(window==panel&&w<6){selectPanel(panelPick==int(w)?-1:int(w));panelMotion();}
                 return 0;
             case WM_KEYDOWN:
                 if(window==panel) {
                     if(w==VK_ESCAPE){
-                        if(panelPick>=0){selectPanel(-1);hoverPanel(-1);panelMotion();}
+                        if(panelGearFocus){panelGearFocus=false;panelMotion();}
+                        else if(panelPick>=0){selectPanel(-1);hoverPanel(-1);panelMotion();}
                         else ShowWindow(panel,SW_HIDE);
                         return 0;
                     }
-                    if(w==VK_TAB){showSettings();return 0;}
+                    if(w==VK_TAB){
+                        panelGearFocus=!panelGearFocus;
+                        hoverPanel(-1);
+                        if(panelGearFocus)NotifyWinEvent(EVENT_OBJECT_FOCUS,panel,OBJID_CLIENT,1);
+                        panelMotion();
+                        return 0;
+                    }
+                    if(panelGearFocus && (w==VK_RETURN||w==VK_SPACE)){showSettings();return 0;}
                     if(w==VK_RETURN){
                         const int id=panelKeyboard>=0?panelKeyboard:nextIndex>=0?nextIndex%6:0;
                         selectPanel(panelPick==id?-1:id);panelMotion();return 0;
                     }
                     if(w==VK_UP||w==VK_DOWN||w==VK_LEFT||w==VK_RIGHT) {
+                        panelGearFocus=false;
                         const int delta=(w==VK_UP||(w==VK_LEFT&&!settings.arabic)||(w==VK_RIGHT&&settings.arabic))?-1:1;
                         const int base=panelKeyboard>=0?panelKeyboard:panelPick>=0?panelPick:nextIndex>=0?nextIndex%6:0;
                         hoverPanel((base+delta+6)%6,true);panelMotion();return 0;
@@ -890,6 +913,21 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 }
                 return 0;
             case WM_APP + 10:
+                if(persistentEarlyTest && w==4) {
+                    demoClock=l;
+                    if(previewClockStart)previewClockStart=GetTickCount64();
+                    tick();return 0;
+                }
+                if(persistentEarlyTest && w==5 && l>=0 && l<=120) {
+                    settings.ahead=int(l);scheduleDay=0;tick();return 0;
+                }
+                if(persistentEarlyTest && w==6) {
+                    settings.zone=l?L"W. Europe Standard Time":L"GMT Standard Time";
+                    refreshZone();scheduleDay=0;tick();return 0;
+                }
+                if(persistentEarlyTest && w==7) {
+                    settings.flash=l!=0;tick();return 0;
+                }
                 if (reminderTest && w == 3) {
                     previewPresentation = l != 0;
                     updateReminder(reminderNow());
@@ -903,8 +941,9 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                         previewHadith = l >= 10 && l < 10 + ARRAYSIZE(hadiths) ? int(l - 10) : -1;
                         const int prayer = l == 2 || previewHadith == 4 ? 2 : previewHadith == 3 ? 5 : 3;
                         testNow = at - (w == 0 ? leadMinutes(prayer, at) * 60 : 0);
-                        int64_t wake = testNow + 60, record[2]{};
-                        prayerEvent(prayer, at, testNow - 1, testNow, wake, record);
+                        int64_t wake = testNow + 60;
+                        if(w==0)syncEarly(prayer,at,civilDay(at),testNow,wake);
+                        else notifyPrayer(prayer,at,testNow);
                     }
                 }
                 return 0;
@@ -935,7 +974,11 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     if (!trayReady) addTray();
                 }
                 return 0;
-            case WM_DISPLAYCHANGE: case WM_DPICHANGED: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
+            case WM_SETTINGCHANGE:
+                if(!animateUI() && pulseStart)stopPulse();
+                refreshZone();scheduleDay=0;tick();
+                [[fallthrough]];
+            case WM_DISPLAYCHANGE: case WM_DPICHANGED: case WM_THEMECHANGED:
                 refreshTheme();
                 refreshZone();
                 SetTimer(host, layoutTimer, 100, nullptr);
@@ -979,6 +1022,16 @@ static int runWidget(LPCWSTR preview) {
     const auto folder = std::wstring(local) + L"\\AwqatBlood";
     if (!demo) CreateDirectoryW(folder.c_str(), nullptr);
     configPath = folder + L"\\settings.ini";
+    if(reminderTest && testUpdater()) {
+        wchar_t time[32]{};
+        const auto length=GetEnvironmentVariableW(L"AWQAT_TEST_CLOCK",time,ARRAYSIZE(time));
+        if(length && length<ARRAYSIZE(time)) {
+            demoClock=_wcstoi64(time,nullptr,10);
+            persistentEarlyTest=demoClock>0;
+            if(persistentEarlyTest && GetEnvironmentVariableW(L"AWQAT_TEST_CLOCK_RUN",nullptr,0))
+                previewClockStart=GetTickCount64();
+        }
+    }
     if(demo&&testUpdater()&&GetEnvironmentVariableW(L"AWQAT_TEST_PROFILE",nullptr,0))
         placementTest=true;
     if (demo) {
@@ -990,6 +1043,8 @@ static int runWidget(LPCWSTR preview) {
         settings.zone = L"GMT Standard Time";
         settings.notify = reminderTest;
         previewSettings = wcsstr(preview,L"-prefs") || wcsstr(preview,L"-setup");
+        previewNoVerse = wcsstr(preview,L"-no-verse") != nullptr;
+        settings.popupSize=wcsstr(preview,L"-small")?0:wcsstr(preview,L"-large")?2:1;
         if (wcsstr(preview,L"-setup")) {
             settings.place.clear();
             settings.zone.clear();
