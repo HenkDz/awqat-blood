@@ -164,12 +164,18 @@ static constexpr wchar_t cardClass[] = L"AwqatBlood.Reminder";
 
 
 static IUIAutomation *automation;
-static HWINEVENTHOOK shellHook, foregroundHook, foregroundLocationHook;
+static HWINEVENTHOOK shellHook, reorderHook, foregroundHook, foregroundLocationHook;
 static NOTIFYICONDATAW tray{};
 static bool trayReady, widgetEnabled = true, demo;
 static UINT taskbarCreated, dpi = 96;
 static UINT previewDpi;
 static RECT widgetRect{};
+static RECT lastTaskbarRect{};
+static HWND lastTaskbar;
+static unsigned layoutFailures;
+static ULONGLONG layoutDue, previewFailureUntil;
+static bool fullscreenRetry, emptyTaskbar;
+static unsigned previewLayoutFailure;
 static float panelShrink = 1.0f;
 
 static HICON icon;
@@ -331,7 +337,16 @@ static void blockRect(std::vector<RECT> &blocked, RECT item, RECT bar) {
 static bool fullScreen(HMONITOR monitor, RECT monitorRect) {
     const HWND foreground = GetForegroundWindow();
     if (!foreground || foreground == panel || foreground == form ||
+        !IsWindowVisible(foreground) || IsIconic(foreground) ||
+        (IsZoomed(foreground)&&(GetWindowLongPtrW(foreground,GWL_STYLE)&WS_CAPTION)) ||
+        (GetWindowLongPtrW(foreground,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)) ||
         MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) != monitor) return false;
+    DWORD cloaked=0;
+    if(SUCCEEDED(DwmGetWindowAttribute(foreground,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)return false;
+    DWORD application=0,explorer=0;
+    GetWindowThreadProcessId(foreground,&application);
+    GetWindowThreadProcessId(FindWindowW(L"Shell_TrayWnd",nullptr),&explorer);
+    if(application==explorer)return false;
     wchar_t type[80]{};
     GetClassNameW(foreground, type, ARRAYSIZE(type));
     if (!wcscmp(type, L"Shell_TrayWnd") || !wcscmp(type, L"Progman") || !wcscmp(type, L"WorkerW")) return false;
@@ -342,8 +357,9 @@ static bool fullScreen(HMONITOR monitor, RECT monitorRect) {
         r.right >= monitorRect.right && r.bottom >= monitorRect.bottom;
 }
 
-static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
-    if (!automation) return false;
+enum class TaskButtons { Unavailable, Empty, Ready };
+static TaskButtons buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
+    if (!automation) return TaskButtons::Unavailable;
     IUIAutomationElement *root = nullptr;
     IUIAutomationCondition *condition = nullptr;
     IUIAutomationCacheRequest *cache = nullptr;
@@ -351,7 +367,7 @@ static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
     VARIANT kind{};
     kind.vt = VT_I4;
     kind.lVal = UIA_ButtonControlTypeId;
-    bool haveTask = false;
+    bool haveTask = false, haveBounds = false;
     if (SUCCEEDED(automation->ElementFromHandle(shell, &root)) &&
         SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, kind, &condition)) &&
         SUCCEEDED(automation->CreateCacheRequest(&cache))) {
@@ -369,7 +385,9 @@ static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
                 BOOL offscreen = TRUE;
                 if (SUCCEEDED(button->get_CachedIsOffscreen(&offscreen)) && !offscreen &&
                     SUCCEEDED(button->get_CachedBoundingRectangle(&r))) {
+                    const auto count=blocked.size();
                     blockRect(blocked, r, bar);
+                    haveBounds|=blocked.size()!=count;
                     BSTR type = nullptr;
                     if (SUCCEEDED(button->get_CachedClassName(&type)) && type) {
                         if (wcsstr(type, L"TaskListButton")) haveTask = true;
@@ -384,7 +402,7 @@ static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
     }
     if (condition) condition->Release();
     if (root) root->Release();
-    return haveTask;
+    return haveTask?TaskButtons::Ready:haveBounds?TaskButtons::Empty:TaskButtons::Unavailable;
 }
 
 static constexpr float taskbarTitleSize=12.5f,taskbarDetailSize=12.f,taskbarCurveWidth=26;
@@ -429,21 +447,68 @@ static int widgetWidthDip() {
     return width;
 }
 
+static void queueLayout(UINT delay) {
+    const auto due=GetTickCount64()+delay;
+    if((!layoutDue||due<layoutDue)&&SetTimer(host,layoutTimer,delay,nullptr))layoutDue=due;
+}
+
+static bool taskbarAboveWidget(HWND shell) {
+    for(HWND higher=GetWindow(widget,GW_HWNDPREV);higher;higher=GetWindow(higher,GW_HWNDPREV))
+        if(higher==shell)return true;
+    return false;
+}
+
+static void repairWidgetOrder(HWND shell) {
+    if(!shell || !IsWindowVisible(shell) || !IsWindowVisible(widget) || !taskbarAboveWidget(shell))return;
+    RECT bar{};
+    MONITORINFO monitor{sizeof(monitor)};
+    const auto screen=MonitorFromWindow(shell,MONITOR_DEFAULTTONULL);
+    if(!GetWindowRect(shell,&bar) || !EqualRect(&lastTaskbarRect,&bar) ||
+        !screen || !GetMonitorInfoW(screen,&monitor) || fullScreen(screen,monitor.rcMonitor))return;
+    // Move only just ahead of the taskbar, below any flyout already above it.
+    const auto above=GetWindow(shell,GW_HWNDPREV);
+    const auto anchor=above&&(GetWindowLongPtrW(above,GWL_EXSTYLE)&WS_EX_TOPMOST)?above:HWND_TOPMOST;
+    SetWindowPos(widget,anchor,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+}
+
+static void retryLayout(HWND shell,const RECT &bar) {
+    constexpr UINT delays[]={100,200,350,750,1500,3000,5000};
+    const unsigned count=layoutFailures;
+    layoutFailures=std::min<unsigned>(layoutFailures+1,ARRAYSIZE(delays)-1);
+    if(count<3 && shell && shell==lastTaskbar && IsWindowVisible(shell) && EqualRect(&bar,&lastTaskbarRect))
+        repairWidgetOrder(shell);
+    else ShowWindow(widget,SW_HIDE);
+    queueLayout(delays[count]);
+}
+
 static void layout() {
+    if(previewFailureUntil&&GetTickCount64()>=previewFailureUntil){previewLayoutFailure=0;previewFailureUntil=0;}
     if (reminder.at) updateReminder(reminderNow());
     HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
     RECT bar{}, trayBounds{};
     MONITORINFO monitor{sizeof(monitor)};
     const auto screen = shell ? MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST) : nullptr;
     const HWND notificationArea = shell ? FindWindowExW(shell, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
-    if (!widgetEnabled || !shell || !screen || !GetMonitorInfoW(screen, &monitor) ||
+    if(!widgetEnabled) {
+        KillTimer(host,layoutTimer);layoutDue=0;
+        ShowWindow(widget,SW_HIDE);return;
+    }
+    if (!shell || !screen || !GetMonitorInfoW(screen, &monitor) ||
         !GetWindowRect(shell, &bar) || !IsWindowVisible(shell) || !notificationArea ||
         !GetWindowRect(notificationArea, &trayBounds) || bar.top < monitor.rcMonitor.top ||
-        bar.bottom > monitor.rcMonitor.bottom || fullScreen(screen, monitor.rcMonitor)) {
-        ShowWindow(widget, SW_HIDE);
-        if (panel) ShowWindow(panel, SW_HIDE);
+        bar.bottom > monitor.rcMonitor.bottom) {
+        retryLayout(shell,bar);
+        if(panel&&!IsWindowVisible(widget))ShowWindow(panel,SW_HIDE);
         return;
     }
+    if(fullScreen(screen,monitor.rcMonitor) || (demo&&previewLayoutFailure==3)) {
+        ShowWindow(widget, SW_HIDE);
+        if (panel) ShowWindow(panel, SW_HIDE);
+        if(!fullscreenRetry){fullscreenRetry=true;queueLayout(300);}
+        else if(previewFailureUntil)queueLayout(100);
+        return;
+    }
+    fullscreenRetry=false;
     const auto newDpi = previewDpi ? previewDpi : GetDpiForWindow(shell);
     if (newDpi && newDpi != dpi) {
         dpi = newDpi;
@@ -452,8 +517,10 @@ static void layout() {
         if (panel) InvalidateRect(panel, nullptr, FALSE);
     }
     std::vector<RECT> blocked;
-    if (!buttonBounds(shell, bar, blocked)) {
-        ShowWindow(widget, SW_HIDE);
+    const auto buttons=demo&&previewLayoutFailure==1?TaskButtons::Unavailable:buttonBounds(shell,bar,blocked);
+    if(buttons==TaskButtons::Unavailable ||
+        (buttons==TaskButtons::Empty && !(emptyTaskbar&&lastTaskbar==shell) && layoutFailures<3)) {
+        retryLayout(shell,bar);
         return;
     }
     blockRect(blocked, trayBounds, bar);
@@ -492,8 +559,8 @@ static void layout() {
             candidate = left;
         }
     }
-    if (x == -1 || height < scale(26)) {
-        ShowWindow(widget, SW_HIDE);
+    if (x == -1 || height < scale(26) || (demo&&previewLayoutFailure==2)) {
+        retryLayout(shell,bar);
         return;
     }
     const int y = bar.top + (bar.bottom - bar.top - height) / 2;
@@ -504,10 +571,14 @@ static void layout() {
         ReleaseDC(nullptr,desktop);
         if(pixel!=barSample){barSample=pixel;InvalidateRect(widget,nullptr,FALSE);}
     }
+    lastTaskbar=shell;lastTaskbarRect=bar;layoutFailures=0;
+    emptyTaskbar=buttons==TaskButtons::Empty;
+    KillTimer(host,layoutTimer);layoutDue=0;
     if (!EqualRect(&widgetRect, &desired) || !IsWindowVisible(widget)) {
         widgetRect = desired;
-        SetWindowPos(widget, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(widget,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     }
+    repairWidgetOrder(shell);
 }
 
 #include "sky-panel.h"
@@ -681,6 +752,11 @@ static void trayMenu() {
 
 static void CALLBACK shellEvent(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG, DWORD, DWORD) {
     if (!window || !host) return;
+    if(hook==reorderHook) {
+        if((object==OBJID_WINDOW||object==OBJID_CLIENT) && (window==lastTaskbar||window==GetDesktopWindow()))
+            repairWidgetOrder(lastTaskbar);
+        return;
+    }
     if (hook == foregroundLocationHook) {
         if (object != OBJID_WINDOW || window != GetForegroundWindow()) return;
     } else if (hook != foregroundHook) {
@@ -688,8 +764,8 @@ static void CALLBACK shellEvent(HWINEVENTHOOK hook, DWORD event, HWND window, LO
         if (!shell || (window != shell && !IsChild(shell, window))) return;
         if (object != OBJID_WINDOW && object != OBJID_CLIENT) return;
     }
-    if (event == EVENT_SYSTEM_FOREGROUND) SetTimer(host, layoutTimer, 40, nullptr);
-    else SetTimer(host, layoutTimer, 100, nullptr);
+    repairWidgetOrder(lastTaskbar);
+    queueLayout(event==EVENT_SYSTEM_FOREGROUND?40:100);
 }
 
 static void watchShell() {
@@ -849,7 +925,8 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             trayReady = false;
             addTray();
             watchShell();
-            SetTimer(host, layoutTimer, 120, nullptr);
+            lastTaskbar=nullptr;
+            queueLayout(120);
             return 0;
         }
         switch (message) {
@@ -857,7 +934,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 std::unique_ptr<UpdateResult> result(reinterpret_cast<UpdateResult *>(l));
                 CloseHandle(updateThread);updateThread=nullptr;
                 if(result->install) {
-                    if(result->ok&&canRestart()&&startCandidate(*result)) {
+                    if(result->ok&&startCandidate(*result)) {
                         CloseHandle(result->file);DestroyWindow(host);return 0;
                     }
                     discardUpdate(*result);
@@ -910,6 +987,13 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                         showSettings();
                         setPage(page);
                     }
+                }
+                return 0;
+            case WM_APP+27:
+                if(demo&&testUpdater()&&w<=3 && l>=0&&l<=2000) {
+                    previewLayoutFailure=unsigned(w);
+                    previewFailureUntil=l?GetTickCount64()+l:0;
+                    layout();
                 }
                 return 0;
             case WM_APP + 10:
@@ -967,10 +1051,12 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 else if (w == audioTimer) stopSound();
                 else if (w == layoutTimer) {
                     KillTimer(host, layoutTimer);
+                    layoutDue=0;
                     layout();
                 } else if (w == timeTimer) {
+                    const auto minute=sampled/60;
                     tick();
-                    if (sampled % 60 == 0) layout();
+                    if (sampled/60!=minute) layout();
                     if (!trayReady) addTray();
                 }
                 return 0;
@@ -981,7 +1067,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_DISPLAYCHANGE: case WM_DPICHANGED: case WM_THEMECHANGED:
                 refreshTheme();
                 refreshZone();
-                SetTimer(host, layoutTimer, 100, nullptr);
+                queueLayout(100);
                 return 0;
             case WM_TIMECHANGE: case WM_POWERBROADCAST:
                 refreshZone();
@@ -1093,6 +1179,16 @@ static int runWidget(LPCWSTR preview) {
         mutex=CreateMutexW(nullptr,FALSE,mutexName);
         if(!mutex||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
         writeSettingsPlacement(previousPlacement);
+        if(incomingState.signature) {
+            reminder=incomingState.active;
+            sampled=incomingState.lastTick;
+            std::copy(std::begin(incomingState.events),std::end(incomingState.events),announced);
+            if(demo&&testUpdater()) {
+                demoClock=incomingState.clock;
+                testNow=incomingState.fixtureClock;
+                previewClockStart=incomingState.fixtureClockStart;
+            }
+        }
         if(testUpdater())SetPropW(host,L"UpdateReady",reinterpret_cast<HANDLE>(1));
     }
 
@@ -1109,9 +1205,16 @@ static int runWidget(LPCWSTR preview) {
         0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     foregroundLocationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
         shellEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER,EVENT_OBJECT_REORDER,nullptr,shellEvent,
+        0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
     refreshTheme();
     tick();
     layout();
+    if(reminder.early && earlyAccent && incomingState.pulse && GetTickCount64()-incomingState.pulse<12000 &&
+        settings.flash && animateUI() && !presentation() && (earlyState&EarlyAcknowledged)==0) {
+        pulseStart=incomingState.pulse;
+        if(!SetTimer(widget,pulseTimer,30,nullptr))pulseStart=0;
+    }
     if (!settings.valid() || previewSettings) showSettings();
     checkingDaily=!demo&&GetPrivateProfileIntW(L"Updates",L"Daily",0,updateChoice().c_str());
     SetTimer(host,updateTimer,60000,nullptr);
@@ -1125,6 +1228,7 @@ static int runWidget(LPCWSTR preview) {
     }
     if (audioPlaying) PlaySoundW(nullptr, nullptr, 0);
     if (shellHook) UnhookWinEvent(shellHook);
+    if (reorderHook) UnhookWinEvent(reorderHook);
     if (foregroundHook) UnhookWinEvent(foregroundHook);
     if (foregroundLocationHook) UnhookWinEvent(foregroundLocationHook);
     if (form) DestroyWindow(form);
@@ -1179,8 +1283,8 @@ extern "C" int awqat_run() {
         status = refreshZone() ? calculateFile(argv[2], argv[3], false, true) : 2;
     }
     else if (argc == 3 && !wcscmp(argv[1], L"--preview")) status = runWidget(argv[2]);
-    else if(argc==5&&!wcscmp(argv[1],L"--take-update"))
-        status=beginTake(argv+2)?runWidget(testUpdater()?L"en-dark-test":nullptr):2;
+    else if((argc==5||argc==6)&&!wcscmp(argv[1],L"--take-update"))
+        status=beginTake(argv+2,argc==6)?runWidget(testUpdater()?L"en-dark-test":nullptr):2;
     else if (argc == 1) status = runWidget(nullptr);
     else status = 2;
     LocalFree(argv);

@@ -75,10 +75,14 @@ def wait(check):
     raise AssertionError("Timed out waiting for update state")
 
 
+def visible_card(folder):
+    card = window(folder=folder, kind="Reminder")
+    return card if card and user.IsWindowVisible(card) else None
+
+
 baseline, candidate, followup, scratch = (Path(arg).resolve() for arg in sys.argv[1:5])
-target_version = "v0.1.4"
-new = candidate.read_bytes()
-digest = hashlib.sha256(new).hexdigest()
+first_build = candidate.read_bytes()
+first_digest = hashlib.sha256(first_build).hexdigest()
 baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
 
 def startup_setting():
@@ -88,7 +92,15 @@ def startup_setting():
     except FileNotFoundError:
         return None
 
-for case in ("wrong checksum", "broken download", "failed start", "success"):
+handoff_cases = {
+    f"handoff-{offset}-{state}": (offset, state)
+    for offset in (-600, -60, 0, 300)
+    for state in (("open", "dismissed") if offset < 0 else ("open", "snoozed", "dismissed"))
+}
+at = int(datetime(2027, 1, 21, 16, 30, tzinfo=timezone.utc).timestamp()) + 11644473600
+for case in ("wrong checksum", "broken download", "failed start", "success", "first setup", *handoff_cases):
+    target_version, new, digest = "v0.1.5", first_build, first_digest
+    handoff = handoff_cases.get(case)
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -131,9 +143,11 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
         if case == "failed start":
             env["AWQAT_TEST_FAIL_START"] = "1"
         if case == "success":
-            now = datetime(2027, 1, 21, 16, 25, tzinfo=timezone.utc)
-            env["AWQAT_TEST_CLOCK"] = str(int(now.timestamp()) + 11644473600)
-        old = subprocess.Popen([str(target.resolve()), "--preview", "en-dark-prefs-test"], env=env)
+            env["AWQAT_TEST_CLOCK"] = str(at - 300)
+        if handoff:
+            env["AWQAT_TEST_CLOCK"] = str(at + min(-1, handoff[0]))
+        preview = "en-dark-setup-test" if case == "first setup" else "en-dark-prefs-test"
+        old = subprocess.Popen([str(target.resolve()), "--preview", preview], env=env)
         test_key = fr"Software\AwqatBlood\UpdateTests\{old.pid}"
         try:
             hwnd = wait(lambda: window(old.pid))
@@ -142,11 +156,39 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
                 assert user.SendMessageW(card, 0x0111, 301, 0) == 0
                 state = config.with_suffix(".ini.reminders").read_text().splitlines()
                 assert any(line.startswith("4=") and int(line[2:]) & 2 for line in state), state
+            if handoff:
+                offset, state = handoff
+                if offset >= 0:
+                    # Cross the prayer boundary exactly, then advance to the desired offset.
+                    user.SendMessageW(hwnd, 0x800A, 4, at)
+                    if offset:
+                        user.SendMessageW(hwnd, 0x800A, 4, at + offset)
+                card = wait(lambda: visible_card(folder))
+                if state != "open":
+                    user.SendMessageW(card, 0x0111, 302 if state == "snoozed" else 301, 0)
+                    assert not visible_card(folder)
             user.PostMessageW(hwnd, 0x8015, 0, 0)
             wait(lambda: window(old.pid, "UpdateOffered"))
             assert len(seen) == 1, seen
             user.PostMessageW(hwnd, 0x8015, 1, 0)
-            if case == "success":
+            if handoff or case == "first setup":
+                restarted = wait(lambda: window(prop="UpdateReady", folder=folder))
+                assert old.wait(timeout=6) == 0
+                assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+                if handoff:
+                    offset, state = handoff
+                    # A synchronous read after the restart's initial tick and layout.
+                    user.SendMessageW(restarted, 0x800A, 4, at + offset)
+                    if state == "open":
+                        card = wait(lambda: visible_card(folder))
+                        assert bool(user.GetPropW(card,"EarlyMinutes")) == (offset < 0)
+                    else:
+                        assert not visible_card(folder), f"{case} reappeared too soon"
+                        if state == "snoozed":
+                            user.SendMessageW(restarted, 0x800A, 4, at + offset + 300)
+                            user.SendMessageW(restarted, 0x800A, 3, 0)
+                            wait(lambda: visible_card(folder))
+            elif case == "success":
                 restarted = wait(lambda: window(prop="UpdateReady", folder=folder))
                 assert old.wait(timeout=6) == 0
                 assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
@@ -167,7 +209,7 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
                     digest = hashlib.sha256(new).hexdigest()
                     card = window(folder=folder, prop="EarlyMinutes", kind="Reminder")
                     assert not card or not user.IsWindowVisible(card)
-                    target_version = "v0.1.5"
+                    target_version = "v0.1.6"
                     user.PostMessageW(restarted, 0x8015, 0, 0)
                     wait(lambda: user.GetPropW(restarted, "UpdateOffered"))
                     user.PostMessageW(restarted, 0x8015, 1, 0)

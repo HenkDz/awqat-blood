@@ -35,7 +35,7 @@ Get **Awqat.exe** from [GitHub Releases](https://github.com/HenkDz/awqat-blood/r
 
 ### Privacy and verification
 
-Prayer times, city search and settings stay on your PC. If you check for updates in About or turn on daily checks, Awqat contacts GitHub only. It sends the user agent Awqat and no place or settings. GitHub sees your IP address. Downloads require a click and are checked against the published SHA-256 and asset digest. Restart is deferred from 15 minutes before to 30 minutes after a prayer.
+Prayer times, city search and settings stay on your PC. If you check for updates in About or turn on daily checks, Awqat contacts GitHub only. It sends the user agent Awqat and no place or settings. GitHub sees your IP address. Downloads require a click and are checked against the published SHA-256 and asset digest. You can restart for an update at any time.
 
 The independent Adhan JS tests matched all 19 fixtures to the minute, including daylight-saving transitions and polar conditions. Awqat supports Windows 11 and calculates times offline. It is a separate MIT-licensed project inspired by [Khiro95’s Awqat Salaat](https://github.com/Khiro95/Awqat-Salaat). See [sources and credits](SOURCES.md) and [third-party notices](LICENSES.txt).
 
@@ -49,6 +49,6 @@ In an x64 Visual Studio Developer PowerShell with the Windows SDK, Clang and BLO
 
 نزّل **Awqat.exe** من [صفحة الإصدارات](https://github.com/HenkDz/awqat-blood/releases/latest)، واحفظه في مجلد يمكنك الكتابة فيه. اختر المدينة وطريقة الحساب، ثم قارن المواقيت مع مسجدك قبل الاعتماد على التذكيرات.
 
-تُحسب المواقيت ويُبحث عن المدن على جهازك. عند طلب التحديث من صفحة «حول» أو تفعيل التحقق اليومي، يتصل البرنامج بـ GitHub فقط باسم Awqat، ولا يرسل المدينة أو الإعدادات. يرى GitHub عنوان اتصالك. يبدأ التنزيل باختيارك، ويتحقق البرنامج من بصمة SHA-256 قبل التثبيت. يُؤجّل التشغيل من 15 دقيقة قبل الصلاة إلى 30 دقيقة بعدها.
+تُحسب المواقيت ويُبحث عن المدن على جهازك. عند طلب التحديث من صفحة «حول» أو تفعيل التحقق اليومي، يتصل البرنامج بـ GitHub فقط باسم Awqat، ولا يرسل المدينة أو الإعدادات. يرى GitHub عنوان اتصالك. يبدأ التنزيل باختيارك، ويتحقق البرنامج من بصمة SHA-256 قبل التثبيت. يمكنك إعادة التشغيل للتحديث في أي وقت.
 
 طابقت المواقيت نتائج Adhan JS إلى الدقيقة في 19 حالة، منها تغيّر التوقيت الصيفي والمناطق القطبية. للبناء، شغّل `./build.ps1` في PowerShell المطوّر لـ Visual Studio بمعمارية x64 مع Windows SDK وClang وBLOOD 0.0.30. ستجد الملف في `dist/Awqat.exe`. المشروع مستقل ومستوحى من Awqat Salaat. راجع [المصادر](SOURCES.md) و[التراخيص](LICENSES.txt).
