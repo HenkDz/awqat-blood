@@ -1,0 +1,42 @@
+#include <windows.h>
+#ifdef AWQAT_NEW
+#define AWQAT_VERSION 0,1,1,0
+#define AWQAT_VERSION_TEXT "0.1.1"
+#endif
+#ifndef AWQAT_VERSION
+#define AWQAT_VERSION 0,1,0,0
+#define AWQAT_VERSION_TEXT "0.1.0"
+#endif
+2 VERSIONINFO
+FILEVERSION AWQAT_VERSION
+PRODUCTVERSION AWQAT_VERSION
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "ProductName", "Awqat"
+            VALUE "FileVersion", AWQAT_VERSION_TEXT
+            VALUE "ProductVersion", AWQAT_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+101 RCDATA "fonts/IBMPlexSansArabic-Regular.ttf"
+102 RCDATA "fonts/IBMPlexSansArabic-Medium.ttf"
+103 RCDATA "fonts/IBMPlexSansArabic-SemiBold.ttf"
+104 RCDATA "fonts/AmiriQuran-Regular.ttf"
+105 RCDATA "LICENSE"
+106 RCDATA "LICENSES.txt"
+107 RCDATA "GEONAMES.txt"
+108 RCDATA "fonts/IBM-Plex-OFL.txt"
+109 RCDATA "fonts/OFL.txt"
+110 RCDATA "SOURCES.md"
+#ifdef AWQAT_TEST
+120 RCDATA "SOURCES.md"
+#endif

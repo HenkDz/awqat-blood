@@ -1,0 +1,36 @@
+# Push a tag such as v0.1.0 to publish. Everything is built and tested first, in the same way as for a pull request.
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/windows.yml
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum --check --strict Awqat.exe.sha256
+          # Stays a draft, which no Awqat offers, until GitHub lists each file under its exact name with the right checksum.
+          gh release create "$TAG" Awqat.exe Awqat.exe.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Awqat ${TAG#v}" --notes-file notes.md
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | LC_ALL=C sort -k 2 > there.txt
+          sha256sum Awqat.exe Awqat.exe.sha256 > here.txt
+          diff here.txt there.txt
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

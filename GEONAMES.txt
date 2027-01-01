@@ -1,0 +1,10 @@
+Algerian wilaya capital coordinates and names contain GeoNames data, © GeoNames.
+Source: https://download.geonames.org/export/dump/DZ.zip
+License: Creative Commons Attribution 4.0 International.
+https://creativecommons.org/licenses/by/4.0/
+
+The app selects 69 settlement records from the Algeria export and displays
+selected Arabic names and alternate spellings. The coordinates are unchanged.
+The 11 newest capitals are identified by Presidential Decree No. 26-206,
+Official Journal No. 40, 3 June 2026, page 5.
+https://www.joradp.dz/FTP/JO-FRANCAIS/2026/F2026040.pdf#page=5

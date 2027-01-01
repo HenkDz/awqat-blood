@@ -1,0 +1,223 @@
+namespace awqat
+
+extern service Windows {
+    fn run() -> i32 = "awqat_run"
+}
+
+pub fn main() -> u8 {
+    provide { Windows } { Windows.run().to_u8() }
+}
+
+extern service Math {
+    fn sin(x: f64) -> f64 = "sin"
+    fn cos(x: f64) -> f64 = "cos"
+    fn tan(x: f64) -> f64 = "tan"
+    fn asin(x: f64) -> f64 = "asin"
+    fn acos(x: f64) -> f64 = "acos"
+    fn atan(x: f64) -> f64 = "atan"
+    fn atan2(y: f64, x: f64) -> f64 = "atan2"
+    fn floor(x: f64) -> f64 = "floor"
+    fn abs(x: f64) -> f64 = "fabs"
+}
+
+struct Solar {
+    declination: f64
+    ascension: f64
+    sidereal: f64
+}
+
+fn rad(x: f64) -> f64 { x * 0.017453292519943295 }
+fn deg(x: f64) -> f64 { x * 57.29577951308232 }
+
+fn wrap(x: f64, span: f64) -> f64 needs { Math } {
+    x - span * Math.floor(x / span)
+}
+
+fn signed_angle(x: f64) -> f64 needs { Math } { wrap(x + 180.0, 360.0) - 180.0 }
+
+// Meeus solar coordinates and interpolation, adapted from Batoul Apps Adhan JS.
+fn solar(jd: f64) -> Solar needs { Math } {
+    let days = jd - 2451545.0
+    let t = days / 36525.0
+    let t2 = t * t
+    let t3 = t2 * t
+    let sun = wrap(280.4664567 + 36000.76983*t + 0.0003032*t2, 360.0)
+    let moon = wrap(218.3165 + 481267.8813*t, 360.0)
+    let node = rad(125.04452 - 1934.136261*t + 0.0020708*t2 + t3/450000.0)
+    let omega = rad(125.04 - 1934.136*t)
+    let anomaly = rad(wrap(357.52911 + 35999.05029*t - 0.0001537*t2, 360.0))
+    let center = (1.914602 - 0.004817*t - 0.000014*t2)*Math.sin(anomaly)
+        + (0.019993 - 0.000101*t)*Math.sin(2.0*anomaly) + 0.000289*Math.sin(3.0*anomaly)
+    let longitude = rad(sun + center - 0.00569 - 0.00478*Math.sin(omega))
+    let mean_obliquity = 23.439291 - 0.013004167*t - 0.0000001639*t2 + 0.0000005036*t3
+    let obliquity = rad(mean_obliquity + 0.00256*Math.cos(omega))
+    let sin_sun = Math.sin(longitude)
+    let psi = (-17.2*Math.sin(node) - 1.32*Math.sin(rad(2.0*sun))
+        - 0.23*Math.sin(rad(2.0*moon)) + 0.21*Math.sin(2.0*node)) / 3600.0
+    let epsilon = (9.2*Math.cos(node) + 0.57*Math.cos(rad(2.0*sun))
+        + 0.1*Math.cos(rad(2.0*moon)) - 0.09*Math.cos(2.0*node)) / 3600.0
+    Solar {
+        declination: deg(Math.asin(Math.sin(obliquity)*sin_sun)),
+        ascension: wrap(deg(Math.atan2(Math.cos(obliquity)*sin_sun, Math.cos(longitude))), 360.0),
+        sidereal: wrap(280.46061837 + 360.98564736629*days + 0.000387933*t2 - t3/38710000.0, 360.0)
+            + psi*Math.cos(rad(mean_obliquity + epsilon)),
+    }
+}
+
+struct Sky {
+    yesterday: Solar
+    today: Solar
+    tomorrow: Solar
+    latitude: f64
+    longitude: f64
+    noon: f64
+}
+
+fn sky(jd: f64, latitude: f64, longitude: f64) -> Sky needs { Math } {
+    let today = solar(jd)
+    let fraction = (today.ascension - longitude - today.sidereal) / 360.0
+    let expected = (180.0 - longitude) / 360.0
+    let noon = expected + wrap(fraction - expected + 0.5, 1.0) - 0.5
+    Sky { yesterday: solar(jd - 1.0), today, tomorrow: solar(jd + 1.0), latitude, longitude, noon }
+}
+
+fn interpolate(value: f64, before: f64, after: f64, n: f64) -> f64 {
+    value + n * (before + after + n * (after - before)) / 2.0
+}
+
+fn hour_angle(s: Sky, fraction: f64) -> f64 needs { Math } {
+    let ra = interpolate(s.today.ascension, signed_angle(s.today.ascension - s.yesterday.ascension),
+        signed_angle(s.tomorrow.ascension - s.today.ascension), fraction)
+    signed_angle(s.today.sidereal + 360.985647*fraction + s.longitude - ra)
+}
+
+// A negative sentinel outside the range of supported UTC times means no solar crossing.
+fn crossing(s: Sky, altitude: f64, side: f64) -> f64 needs { Math } {
+    let latitude = rad(s.latitude)
+    let declination = rad(s.today.declination)
+    let ratio = (Math.sin(rad(altitude)) - Math.sin(latitude)*Math.sin(declination))
+        / (Math.cos(latitude)*Math.cos(declination))
+    if !(ratio >= -1.0 && ratio <= 1.0) { return -10000.0 }
+    let fraction = s.noon + side * Math.acos(ratio) / 6.283185307179586
+    let delta = rad(interpolate(s.today.declination, s.today.declination - s.yesterday.declination,
+        s.tomorrow.declination - s.today.declination, fraction))
+    let hour = rad(hour_angle(s, fraction))
+    let height = deg(Math.asin(Math.sin(latitude)*Math.sin(delta) + Math.cos(latitude)*Math.cos(delta)*Math.cos(hour)))
+    let correction = (height - altitude) / (360.0 * Math.cos(delta)*Math.cos(latitude)*Math.sin(hour))
+    let result = (fraction + correction) * 1440.0
+    if result >= -1440.0 && result <= 2880.0 { result } else { -10000.0 }
+}
+
+// C passes civil-day midnight as a Julian day. Results are UTC minute offsets, including adjacent UTC dates.
+// rule 0 = middle, 1 = seventh, 2 = twilight angle. Positive interval replaces the Isha angle.
+@export("awqat_times")
+pub fn times(jd: f64, lat: f64, lon: f64, fajr_angle: f64, isha_angle: f64,
+    interval: f64, shadow: f64, rule: i32, mut out: [i32]) -> i32 {
+    provide { Math } {
+        if out.len() != 6 { return 0 }
+        let s = sky(jd, lat, lon)
+        let horizon = -50.0 / 60.0
+        let rise = crossing(s, horizon, -1.0)
+        let set = crossing(s, horizon, 1.0)
+        let next_rise = crossing(sky(jd + 1.0, lat, lon), horizon, -1.0)
+        let asr_angle = deg(Math.atan(1.0 / (shadow + Math.tan(rad(Math.abs(lat - s.today.declination))))))
+        let asr = crossing(s, asr_angle, 1.0)
+        if rise == -10000.0 || set == -10000.0 || next_rise == -10000.0 || asr == -10000.0 { return 0 }
+        let night = 1440.0 + next_rise - set
+        if night <= 0.0 || night >= 1440.0 { return 0 }
+        let portion: f64 = if rule == 1 { 1.0 / 7.0 } else { 0.5 }
+        let safe_fajr = rise - night * (if rule == 2 { fajr_angle / 60.0 } else { portion })
+        let safe_isha = set + night * (if rule == 2 { isha_angle / 60.0 } else { portion })
+        let dawn = crossing(s, -fajr_angle, -1.0)
+        let dusk = crossing(s, -isha_angle, 1.0)
+        let fajr = if dawn < safe_fajr { safe_fajr } else { dawn }
+        let isha = if interval > 0.0 { set + interval }
+            else if dusk == -10000.0 || dusk > safe_isha { safe_isha } else { dusk }
+        let dhuhr = (s.noon - hour_angle(s, s.noon) / 360.0) * 1440.0
+        out[0] = Math.floor(fajr + 0.5).to_i32()
+        out[1] = Math.floor(rise + 0.5).to_i32()
+        out[2] = Math.floor(dhuhr + 0.5).to_i32()
+        out[3] = Math.floor(asr + 0.5).to_i32()
+        out[4] = Math.floor(set + 0.5).to_i32()
+        out[5] = Math.floor(isha + 0.5).to_i32()
+        1
+    }
+}
+
+@export("awqat_next")
+pub fn next(now: i64, instants: [i64]) -> i32 {
+    let index = -1i32
+    let earliest = 0i64
+    for i in 0..instants.len() {
+        if instants[i] > now && (index < 0 || instants[i] < earliest) {
+            earliest = instants[i]
+            index = i.to_i32()
+        }
+    }
+    index
+}
+
+struct ApproximateSun {
+    declination: f64
+    transit: f64
+}
+
+// US Naval Observatory's approximate apparent solar coordinates.
+// The Algeria preset uses AlAdhan's civil-time sampling and horizon convention.
+fn approximate_sun(jd: f64) -> ApproximateSun needs { Math } {
+    let d = jd - 2451545.0
+    let anomaly = rad(357.529 + 0.98560028*d)
+    let mean = 280.459 + 0.98564736*d
+    let ecliptic = rad(mean + 1.915*Math.sin(anomaly) + 0.020*Math.sin(2.0*anomaly))
+    let tilt = rad(23.439 - 0.00000036*d)
+    let ra = deg(Math.atan2(Math.cos(tilt)*Math.sin(ecliptic), Math.cos(ecliptic)))
+    ApproximateSun {
+        declination: deg(Math.asin(Math.sin(tilt)*Math.sin(ecliptic))),
+        transit: 720.0 - 4.0*signed_angle(mean - ra),
+    }
+}
+
+fn approximate_crossing(sun: ApproximateSun, latitude: f64, elevation: f64, side: f64) -> f64 needs { Math } {
+    let delta = rad(sun.declination)
+    let phi = rad(latitude)
+    let cosine = (Math.sin(rad(elevation)) - Math.sin(phi)*Math.sin(delta)) / (Math.cos(phi)*Math.cos(delta))
+    if !(cosine >= -1.0 && cosine <= 1.0) { return -10000.0 }
+    sun.transit + side*4.0*deg(Math.acos(cosine))
+}
+
+@export("awqat_algeria")
+pub fn algeria(jd: f64, lat: f64, lon: f64, shadow: f64, rule: i32, mut out: [i32]) -> i32 {
+    provide { Math } {
+        if out.len() != 6 { return 0 }
+        let base = jd - lon/360.0
+        let dawn = approximate_crossing(approximate_sun(base + 5.0/24.0), lat, -18.0, -1.0)
+        let rise = approximate_crossing(approximate_sun(base + 6.0/24.0), lat, -0.833, -1.0)
+        let noon = approximate_sun(base + 0.5).transit
+        let afternoon = 13.0/24.0
+        // AlAdhan samples the Asr shadow declination from a Julian day number, whose midnight is one day later.
+        let declination = approximate_sun(jd + 1.0 + afternoon).declination
+        let angle = deg(Math.atan(1.0/(shadow + Math.tan(rad(Math.abs(lat - declination))))))
+        let asr = approximate_crossing(approximate_sun(base + afternoon), lat, angle, 1.0)
+        let evening = approximate_sun(base + 0.75)
+        let set = approximate_crossing(evening, lat, -0.833, 1.0)
+        let dusk = approximate_crossing(evening, lat, -17.0, 1.0)
+        if rise == -10000.0 || set == -10000.0 || asr == -10000.0 { return 0 }
+        let night = 1440.0 + rise - set
+        let portion: f64 = if rule == 1 { 1.0 / 7.0 } else { 0.5 }
+        let safe_fajr = rise - night * (if rule == 2 { 18.0/60.0 } else { portion })
+        let safe_isha = set + night * (if rule == 2 { 17.0/60.0 } else { portion })
+        let utc = lon*4.0
+        out[0] = Math.floor((if dawn < safe_fajr { safe_fajr } else { dawn }) - utc + 0.5).to_i32()
+        out[1] = Math.floor(rise - utc + 0.5).to_i32()
+        out[2] = Math.floor(noon - utc + 0.5).to_i32()
+        out[3] = Math.floor(asr - utc + 0.5).to_i32()
+        out[4] = Math.floor(set - utc + 0.5).to_i32()
+        out[5] = Math.floor((if dusk == -10000.0 || dusk > safe_isha { safe_isha } else { dusk }) - utc + 0.5).to_i32()
+        1
+    }
+}
+
+test "next prayer uses instants" {
+    assert(next(120, [120i64, 240i64, 180i64]) == 2)
+    assert(next(240, [120i64, 240i64, 180i64]) == -1)
+}

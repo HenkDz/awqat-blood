@@ -1,0 +1,937 @@
+#define WIN32_LEAN_AND_MEAN
+#define UNICODE
+#define _UNICODE
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+#include <uiautomation.h>
+#include <xmllite.h>
+#include <dwmapi.h>
+#include <mmsystem.h>
+#include <commdlg.h>
+#include <commctrl.h>
+#include <gdiplus.h>
+#include <d2d1.h>
+#include <dwrite_3.h>
+#include <wrl/client.h>
+#include <oleacc.h>
+#include <stdint.h>
+#include <cstdio>
+#include <cmath>
+#include <algorithm>
+#include <map>
+#include <string>
+#include <vector>
+#include <memory>
+#include "settings.h"
+
+extern "C" int awqat_times(double jd, double lat, double lon, double fajr, double isha, double interval,
+    double shadow, int rule, int *results, size_t count);
+extern "C" int awqat_next(int64_t now, const int64_t *instants, size_t count);
+extern "C" int awqat_algeria(double jd, double lat, double lon, double shadow, int rule, int *out, size_t count);
+
+static constexpr int64_t secondsPerDay = 86400, ticksPerSecond = 10000000;
+static constexpr double windowsEpoch = 2305813.5;
+static LPCWSTR tr(LPCWSTR en, LPCWSTR ar) { return settings.arabic ? ar : en; }
+static const wchar_t *names[2][6] = {
+    {L"Fajr", L"Sunrise", L"Dhuhr", L"Asr", L"Maghrib", L"Isha"},
+    {L"الفجر", L"الشروق", L"الظهر", L"العصر", L"المغرب", L"العشاء"}
+};
+
+static int64_t seconds(FILETIME time) {
+    ULARGE_INTEGER value;
+    value.LowPart = time.dwLowDateTime;
+    value.HighPart = time.dwHighDateTime;
+    return int64_t(value.QuadPart / ticksPerSecond);
+}
+
+static int64_t seconds(const SYSTEMTIME &date) {
+    FILETIME value{};
+    return SystemTimeToFileTime(&date, &value) ? seconds(value) : 0;
+}
+
+static SYSTEMTIME calendar(int64_t instant) {
+    ULARGE_INTEGER value;
+    value.QuadPart = instant * ticksPerSecond;
+    const FILETIME time{value.LowPart, value.HighPart};
+    SYSTEMTIME date{};
+    FileTimeToSystemTime(&time, &date);
+    return date;
+}
+
+static DYNAMIC_TIME_ZONE_INFORMATION zone{};
+
+static bool findZone(const std::wstring &key, DYNAMIC_TIME_ZONE_INFORMATION &result) {
+    if (key.empty()) return GetDynamicTimeZoneInformation(&result) != TIME_ZONE_ID_INVALID;
+    for (DWORD i = 0; EnumDynamicTimeZoneInformation(i, &result) == ERROR_SUCCESS; ++i)
+        if (key == result.TimeZoneKeyName) return true;
+    return false;
+}
+
+static bool refreshZone() { return findZone(settings.zone, zone); }
+
+static SYSTEMTIME localCalendar(int64_t now) {
+    const auto utc = calendar(now);
+    SYSTEMTIME local{};
+    SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, &local);
+    return local;
+}
+
+static int64_t civilDay(int64_t utc) {
+    auto local = localCalendar(utc);
+    local.wHour = local.wMinute = local.wSecond = local.wMilliseconds = 0;
+    return seconds(local);
+}
+
+static bool calculate(const Settings &s, int64_t day, int64_t (&values)[6]) {
+    if (!s.valid()) return false;
+    const auto &method = methods[s.method];
+    int minutes[6]{};
+    const double jd = windowsEpoch + double(day / secondsPerDay), shadow = s.hanafi ? 2 : 1;
+    const int okay = s.method == 0 ? awqat_algeria(jd, s.lat, s.lon, shadow, s.rule, minutes, ARRAYSIZE(minutes)) :
+        awqat_times(jd, s.lat, s.lon, method.fajr, method.isha, method.interval, shadow, s.rule, minutes, ARRAYSIZE(minutes));
+    if (!okay) return false;
+    minutes[2] += method.noon;
+    for (int i = 0; i < 6; ++i) values[i] = day + 60LL * (minutes[i] + s.adjustments[i]);
+    return true;
+}
+
+// Offline diagnostic. The private comparison never writes coordinates or actual prayer times.
+static int calculateFile(const wchar_t *input, const wchar_t *output, bool privateConfig, bool wallTime = false) {
+    FILE *in = _wfopen(input, L"rt");
+    if (!in) return 2;
+    FILE *out = _wfopen(output, L"wt");
+    if (!out) { fclose(in); return 2; }
+    const auto original = privateConfig ? fromFields(readOriginal(), true) : Settings{};
+    char line[512];
+    int count = 0, status = 0;
+    while (fgets(line, sizeof(line), in)) {
+        int y, m, d, school, expected[6];
+        Settings sample = original;
+        sample.place = privateConfig ? original.place : L"Fixture";
+        int fields;
+        if (privateConfig) {
+            fields = sscanf_s(line, "%d %d %d %d %d %d %d %d %d", &y, &m, &d,
+                &expected[0], &expected[1], &expected[2], &expected[3], &expected[4], &expected[5]);
+            if (fields != 9) { status = 3; break; }
+        } else {
+            fields = sscanf_s(line, "%d %d %d %lf %lf %d %d %d", &y, &m, &d,
+                &sample.lat, &sample.lon, &sample.method, &sample.rule, &school);
+            if (fields != 8) { status = 3; break; }
+            sample.hanafi = school != 0;
+        }
+        SYSTEMTIME date{};
+        date.wYear = WORD(y); date.wMonth = WORD(m); date.wDay = WORD(d);
+        const int64_t base = seconds(date);
+        int64_t values[6]{};
+        if (privateConfig && !sample.valid()) { status = 4; break; }
+        if (!base || !calculate(sample, base, values)) fputs("unavailable\n", out);
+        else {
+            for (int i = 0; i < 6; ++i) {
+                int minute = int((values[i] - base) / 60);
+                if (privateConfig || wallTime) {
+                    const auto local = localCalendar(values[i]);
+                    minute = local.wHour * 60 + local.wMinute;
+                    if (privateConfig) {
+                        minute -= expected[i];
+                        if (minute > 720) minute -= 1440;
+                        if (minute < -720) minute += 1440;
+                    }
+                }
+                fprintf(out, i == 5 ? "%d\n" : "%d ", minute);
+            }
+        }
+        ++count;
+    }
+    fclose(in);
+    fclose(out);
+    return count ? status : 3;
+}
+
+static constexpr wchar_t hostClass[] = L"AwqatBlood.Host", widgetClass[] = L"AwqatBlood.Widget";
+static constexpr wchar_t panelClass[] = L"AwqatBlood.Panel", settingsClass[] = L"AwqatBlood.Settings";
+static constexpr UINT trayEvent = WM_APP + 1;
+static constexpr UINT_PTR timeTimer = 1, layoutTimer = 2;
+static constexpr int toggleCmd = 100, settingsCmd = 101, quitCmd = 102;
+static HINSTANCE instance;
+static HWND host, widget, panel, form;
+static HWND card;
+static constexpr wchar_t cardClass[] = L"AwqatBlood.Reminder";
+
+
+static IUIAutomation *automation;
+static HWINEVENTHOOK shellHook, foregroundHook, foregroundLocationHook;
+static NOTIFYICONDATAW tray{};
+static bool trayReady, widgetEnabled = true, demo;
+static UINT taskbarCreated, dpi = 96;
+static UINT previewDpi;
+static RECT widgetRect{};
+static float panelShrink = 1.0f;
+
+static HICON icon;
+static int64_t shownDay, sampled, scheduleDay, announced[18][2];
+static int nextIndex = -1;
+static int64_t timetable[18];
+static std::wstring summaryName, summaryTime, countdown, panelKey;
+static bool dark = true;
+static bool audioPlaying;
+#include "surface.h"
+
+static int scale(int n) { return MulDiv(n, dpi, 96); }
+static void repaintPreferences();
+
+static void refreshTheme() {
+    DWORD value = 0, bytes = sizeof(value);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &bytes);
+    const bool current = settings.theme ? settings.theme == 2 : value == 0;
+    if (current != dark) {
+        dark = current;
+        InvalidateRect(widget, nullptr, FALSE);
+        if (panel) InvalidateRect(panel, nullptr, FALSE);
+        if (card) RedrawWindow(card,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        if (form) repaintPreferences();
+    }
+}
+
+static std::wstring timeText(int64_t when) {
+    if (!when) return L"—";
+    const auto time = localCalendar(when);
+    wchar_t text[16];
+    swprintf_s(text, L"%02u:%02u", time.wHour, time.wMinute);
+    return text;
+}
+
+static std::wstring hijriText(int64_t day) {
+    const auto date = calendar(day + settings.hijri * secondsPerDay);
+    wchar_t text[100];
+    if (GetDateFormatEx(L"ar-SA", 0, &date, L"d M yyyy", text, ARRAYSIZE(text), nullptr)) {
+        int d, m, y;
+        if (swscanf_s(latinDigits(text).c_str(), L"%d %d %d", &d, &m, &y) == 3 && m >= 1 && m <= 12) {
+            static const wchar_t *months[2][12] = {
+                {L"Muharram", L"Safar", L"Rabi I", L"Rabi II", L"Jumada I", L"Jumada II",
+                 L"Rajab", L"Sha'ban", L"Ramadan", L"Shawwal", L"Dhu al-Qidah", L"Dhu al-Hijjah"},
+                {L"محرم", L"صفر", L"ربيع الأول", L"ربيع الآخر", L"جمادى الأولى", L"جمادى الآخرة",
+                 L"رجب", L"شعبان", L"رمضان", L"شوال", L"ذو القعدة", L"ذو الحجة"}
+            };
+            return std::to_wstring(d) + L" " + months[settings.arabic][m-1] + L" " + std::to_wstring(y);
+        }
+    }
+    return tr(L"Hijri date unavailable", L"التاريخ الهجري غير متاح");
+}
+
+static void addTray() {
+    if (Shell_NotifyIconW(NIM_ADD, &tray)) trayReady = true;
+    else trayReady = Shell_NotifyIconW(NIM_MODIFY, &tray) != FALSE;
+}
+
+static bool fullScreen(HMONITOR monitor, RECT monitorRect);
+static void rounded(HWND window);
+static LRESULT surfaceAccessible(HWND,WPARAM);
+#include "reminder.h"
+#include "updater.h"
+
+static void prayerEvent(int prayer, int64_t at, int64_t previous, int64_t now, int64_t &wake,
+    int64_t (&record)[2]) {
+    if (!at || prayer == 1) return;
+    const int ahead = leadMinutes(prayer, at);
+    for (int p = 0; p < 2; ++p) {
+        if (p ? !settings.notify && !settings.adhan : !settings.notify || !ahead) continue;
+        const int64_t target = at - (p ? 0 : ahead * 60);
+        if (target > now) wake = std::min(wake, target);
+        if (!previous || target <= previous || target > now || now - target >= 60) continue;
+        bool sent = record[p] == at;
+        for (const auto &other : announced) if (other[p] == at) sent = true;
+        if (!sent) {
+            record[p] = at;
+            notifyPrayer(prayer, !p, at, now);
+        }
+    }
+}
+
+static void tick() {
+    KillTimer(host, timeTimer);
+    FILETIME clock;
+    GetSystemTimePreciseAsFileTime(&clock);
+    const int64_t now = seconds(clock), day = civilDay(now);
+    if (day != scheduleDay) {
+        scheduleDay = day;
+        for (int i = 0; i < 3; ++i) {
+            int64_t values[6]{};
+            calculate(settings, day + (i - 1) * secondsPerDay, values);
+            std::copy_n(values, 6, timetable + i * 6);
+        }
+    }
+    nextIndex = awqat_next(now, timetable, ARRAYSIZE(timetable));
+    shownDay = nextIndex >= 0 ? day + (nextIndex / 6 - 1) * secondsPerDay : day;
+    auto title = nextIndex >= 0 ? names[settings.arabic][nextIndex % 6] :
+        settings.valid() ? tr(L"Times unavailable", L"الأوقات غير متاحة") : tr(L"Set place", L"إعداد الموقع");
+    const int64_t remaining = nextIndex >= 0 ? timetable[nextIndex] - now : 0;
+    const auto time = remaining ? timeText(timetable[nextIndex]) : std::wstring{};
+    wchar_t left[32]{};
+    if (remaining && settings.countdown) {
+        if (settings.seconds) swprintf_s(left, L"%02lld:%02lld:%02lld", remaining/3600, remaining/60%60, remaining%60);
+        else {
+            const auto min = (remaining + 59) / 60;
+            swprintf_s(left, L"%02lld:%02lld", min/60, min%60);
+        }
+    }
+    if (summaryName != title || summaryTime != time || countdown != left) {
+        summaryName = title;
+        summaryTime = time;
+        countdown = left;
+        const auto tip = latinDigits(summaryName + L"  " + summaryTime + (countdown.empty() ? L"" : L"  ·  " + countdown));
+        SetWindowTextW(widget, tip.c_str());
+        wcsncpy_s(tray.szTip, tip.c_str(), _TRUNCATE);
+        if (trayReady) Shell_NotifyIconW(NIM_MODIFY, &tray);
+        InvalidateRect(widget, nullptr, FALSE);
+    }
+    if (panel && IsWindowVisible(panel)) {
+        const auto key = std::to_wstring(shownDay) + L"/" + std::to_wstring(nextIndex) + L"/" + std::to_wstring(now/60);
+        if (key != panelKey) {
+            panelKey = key;
+            InvalidateRect(panel, nullptr, FALSE);
+        }
+    }
+    int64_t wake = remaining && settings.seconds ? now + 1 : now + 60 - now % 60;
+    for (int i = 0; i < ARRAYSIZE(timetable); ++i)
+        prayerEvent(i % 6, timetable[i], sampled, now, wake, announced[i]);
+    sampled = now;
+    ULARGE_INTEGER precise;
+    precise.LowPart = clock.dwLowDateTime;
+    precise.HighPart = clock.dwHighDateTime;
+    const DWORD fractionMs = DWORD((precise.QuadPart / 10000) % 1000);
+    SetTimer(host, timeTimer, UINT(1000 * (wake - now) - fractionMs), nullptr);
+}
+
+static void blockRect(std::vector<RECT> &blocked, RECT item, RECT bar) {
+    RECT overlap;
+    if (IntersectRect(&overlap, &item, &bar)) blocked.push_back(overlap);
+}
+
+static bool fullScreen(HMONITOR monitor, RECT monitorRect) {
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground || foreground == panel || foreground == form ||
+        MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) != monitor) return false;
+    wchar_t type[80]{};
+    GetClassNameW(foreground, type, ARRAYSIZE(type));
+    if (!wcscmp(type, L"Shell_TrayWnd") || !wcscmp(type, L"Progman") || !wcscmp(type, L"WorkerW")) return false;
+    RECT r;
+    if (FAILED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) &&
+        !GetWindowRect(foreground, &r)) return false;
+    return r.left <= monitorRect.left && r.top <= monitorRect.top &&
+        r.right >= monitorRect.right && r.bottom >= monitorRect.bottom;
+}
+
+static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
+    if (!automation) return false;
+    IUIAutomationElement *root = nullptr;
+    IUIAutomationCondition *condition = nullptr;
+    IUIAutomationCacheRequest *cache = nullptr;
+    IUIAutomationElementArray *buttons = nullptr;
+    VARIANT kind{};
+    kind.vt = VT_I4;
+    kind.lVal = UIA_ButtonControlTypeId;
+    bool haveTask = false;
+    if (SUCCEEDED(automation->ElementFromHandle(shell, &root)) &&
+        SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, kind, &condition)) &&
+        SUCCEEDED(automation->CreateCacheRequest(&cache))) {
+        cache->AddProperty(UIA_BoundingRectanglePropertyId);
+        cache->AddProperty(UIA_IsOffscreenPropertyId);
+        cache->AddProperty(UIA_ClassNamePropertyId);
+        cache->put_AutomationElementMode(AutomationElementMode_None);
+        if (SUCCEEDED(root->FindAllBuildCache(TreeScope_Descendants, condition, cache, &buttons))) {
+            int length = 0;
+            buttons->get_Length(&length);
+            for (int i = 0; i < length; ++i) {
+                IUIAutomationElement *button;
+                if (FAILED(buttons->GetElement(i, &button))) continue;
+                RECT r{};
+                BOOL offscreen = TRUE;
+                if (SUCCEEDED(button->get_CachedIsOffscreen(&offscreen)) && !offscreen &&
+                    SUCCEEDED(button->get_CachedBoundingRectangle(&r))) {
+                    blockRect(blocked, r, bar);
+                    BSTR type = nullptr;
+                    if (SUCCEEDED(button->get_CachedClassName(&type)) && type) {
+                        if (wcsstr(type, L"TaskListButton")) haveTask = true;
+                        SysFreeString(type);
+                    }
+                }
+                button->Release();
+            }
+            buttons->Release();
+        }
+        cache->Release();
+    }
+    if (condition) condition->Release();
+    if (root) root->Release();
+    return haveTask;
+}
+
+static void layout() {
+    if (reminder.at) updateReminder(reminderNow());
+    HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
+    RECT bar{}, trayBounds{};
+    MONITORINFO monitor{sizeof(monitor)};
+    const auto screen = shell ? MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST) : nullptr;
+    const HWND notificationArea = shell ? FindWindowExW(shell, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+    if (!widgetEnabled || !shell || !screen || !GetMonitorInfoW(screen, &monitor) ||
+        !GetWindowRect(shell, &bar) || !IsWindowVisible(shell) || !notificationArea ||
+        !GetWindowRect(notificationArea, &trayBounds) || bar.top < monitor.rcMonitor.top ||
+        bar.bottom > monitor.rcMonitor.bottom || fullScreen(screen, monitor.rcMonitor)) {
+        ShowWindow(widget, SW_HIDE);
+        if (panel) ShowWindow(panel, SW_HIDE);
+        return;
+    }
+    const auto newDpi = previewDpi ? previewDpi : GetDpiForWindow(shell);
+    if (newDpi && newDpi != dpi) {
+        dpi = newDpi;
+
+        InvalidateRect(widget, nullptr, FALSE);
+        if (panel) InvalidateRect(panel, nullptr, FALSE);
+    }
+    std::vector<RECT> blocked;
+    if (!buttonBounds(shell, bar, blocked)) {
+        ShowWindow(widget, SW_HIDE);
+        return;
+    }
+    blockRect(blocked, trayBounds, bar);
+    DWORD explorer = 0;
+    GetWindowThreadProcessId(shell, &explorer);
+    RECT neighbour{};
+    for (HWND child = GetWindow(shell, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        DWORD owner = 0;
+        RECT r{};
+        GetWindowThreadProcessId(child, &owner);
+        if (owner != explorer && IsWindowVisible(child) && GetWindowRect(child, &r)) {
+            blockRect(blocked, r, bar);
+            if (r.right - r.left >= scale(45) && r.right - r.left <= scale(300)) neighbour = r;
+        }
+    }
+    const int width = scale(settings.countdown ? (settings.compact ? 112 : 144) : 96);
+    const int margin = scale(5);
+    const int height = std::min<int>(bar.bottom - bar.top - 2 * margin, scale(settings.compact ? 33 : 38));
+    int x = -1;
+    const auto fits = [&](int left) {
+        if (left < bar.left + margin || left + width > bar.right - margin) return false;
+        for (auto r : blocked)
+            if (left < r.right + margin && left + width > r.left - margin) return false;
+        return true;
+    };
+    if (neighbour.right && fits(neighbour.right + margin)) x = neighbour.right + margin;
+    else if (neighbour.left && fits(neighbour.left - width - margin)) x = neighbour.left - width - margin;
+    else {
+        int candidate = trayBounds.left - width - margin;
+        while (candidate >= bar.left + margin) {
+            int left = candidate;
+            for (auto r : blocked)
+                if (candidate < r.right + margin && candidate + width > r.left - margin)
+                    left = std::min<int>(left, r.left - width - margin);
+            if (left == candidate) { if (fits(candidate)) x = candidate; break; }
+            candidate = left;
+        }
+    }
+    if (x == -1 || height < scale(26)) {
+        ShowWindow(widget, SW_HIDE);
+        return;
+    }
+    const int y = bar.top + (bar.bottom - bar.top - height) / 2;
+    const RECT desired{x, y, x + width, y + height};
+    if (!EqualRect(&widgetRect, &desired) || !IsWindowVisible(widget)) {
+        widgetRect = desired;
+        SetWindowPos(widget, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+#include "sky-panel.h"
+
+static bool widgetHot=false;
+static ULONGLONG widgetHoverAt;
+static float widgetHoverFrom;
+static float widgetHoverAmount() {
+    const float end=widgetHot?1.f:0.f;
+    const float progress=std::min(1.f,float(GetTickCount64()-widgetHoverAt)/(widgetHot?100.f:150.f));
+    return widgetHoverFrom+(end-widgetHoverFrom)*progress;
+}
+static void drawWidget(HWND window,HDC target,bool isPanel) {
+    if(isPanel){drawSkyPanel(window,target);return;}
+    RECT r{};GetClientRect(window,&r);
+    {
+        Surface s(target,r,float(dpi)/96);
+        if(!s.active)return;
+        const float w=r.right*96.f/dpi,h=r.bottom*96.f/dpi;
+        s.dc->Clear(dark?color(0x172136):color(0xF6F9FD));
+        s.fill(box(1,1,w-2,h-2),color(dark?0x2A3957:0xE6EDF6,widgetHoverAmount()),8);
+        const bool rtl=settings.arabic;
+        const float half=countdown.empty()?w:w/2;
+        const float x=rtl&&!countdown.empty()?half:0;
+        if(summaryTime.empty())s.text(summaryName,box(0,0,w,h),14,contentInk(),rtl,true,false,false,true);
+        else {
+            s.text(summaryName,box(x,1,half,h*.48f),12,quietInk(),rtl,false,false,false,true);
+            s.text(summaryTime,box(x,h*.49f,half,h*.49f),14,contentInk(),false,true,false,false,true);
+            if(!countdown.empty()) {
+                const float other=rtl?0:half;
+                s.text(tr(L"In",L"بعد"),box(other,1,half,h*.48f),12,quietInk(),rtl,false,false,false,true);
+                s.text(countdown,box(other,h*.49f,half,h*.49f),14,amber(),false,true,false,false,true);
+            }
+        }
+    }
+    if(!form&&(!card||!IsWindowVisible(card))&&(!panel||!IsWindowVisible(panel)))releaseDrawing();
+}
+
+
+static void rounded(HWND window) {
+    const DWORD preference = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &preference, sizeof(preference));
+}
+
+static void showPanel() {
+    if (panel && IsWindowVisible(panel)) { ShowWindow(panel, SW_HIDE); return; }
+    if (!panel) {
+        panel = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, panelClass, tr(L"Prayer times", L"أوقات الصلاة"),
+            WS_POPUP | WS_BORDER, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+        rounded(panel);
+    }
+    RECT anchor = widgetRect;
+    if (!IsWindowVisible(widget)) {
+        NOTIFYICONIDENTIFIER id{sizeof(id), host, tray.uID};
+        if (FAILED(Shell_NotifyIconGetRect(&id, &anchor))) {
+            POINT point;
+            GetCursorPos(&point);
+            anchor = {point.x, point.y, point.x, point.y};
+        }
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor);
+    const int nominalWidth = scale(panelWidth), nominalHeight = scale(panelHeight);
+    panelShrink = std::min({1.0f, float(monitor.rcWork.right - monitor.rcWork.left - 2) / nominalWidth,
+        float(monitor.rcWork.bottom - monitor.rcWork.top - 2) / nominalHeight});
+    const int width = int(nominalWidth * panelShrink) + 2, height = int(nominalHeight * panelShrink) + 2;
+    int x = int(anchor.left + (anchor.right - anchor.left - width) / 2);
+    x = std::max<int>(monitor.rcWork.left, std::min<int>(x, monitor.rcWork.right - width));
+    int y = int(anchor.top) - height - scale(4);
+    if (y < monitor.rcWork.top) y = std::min<int>(anchor.bottom + scale(4), monitor.rcWork.bottom - height);
+    y = std::max<int>(y, monitor.rcWork.top);
+    SetWindowPos(panel, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW);
+    SetForegroundWindow(panel);
+    InvalidateRect(panel, nullptr, FALSE);
+}
+
+#include "preferences.h"
+#include "accessible-surface.h"
+
+static void trayMenu() {
+    POINT mouse;
+    GetCursorPos(&mouse);
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, toggleCmd,
+        widgetEnabled ? tr(L"Hide widget", L"إخفاء الأداة") : tr(L"Show widget", L"إظهار الأداة"));
+    AppendMenuW(menu, MF_STRING | (demo ? MF_GRAYED : 0), settingsCmd, tr(L"Settings", L"الإعدادات"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, quitCmd, tr(L"Quit", L"خروج"));
+    SetForegroundWindow(host);
+    const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | (settings.arabic ? TPM_LAYOUTRTL : 0),
+        mouse.x, mouse.y, 0, host, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(host, WM_NULL, 0, 0);
+    if (selected) SendMessageW(host, WM_COMMAND, selected, 0);
+}
+
+static void CALLBACK shellEvent(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG, DWORD, DWORD) {
+    if (!window || !host) return;
+    if (hook == foregroundLocationHook) {
+        if (object != OBJID_WINDOW || window != GetForegroundWindow()) return;
+    } else if (hook != foregroundHook) {
+        const auto shell = FindWindowW(L"Shell_TrayWnd", nullptr);
+        if (!shell || (window != shell && !IsChild(shell, window))) return;
+        if (object != OBJID_WINDOW && object != OBJID_CLIENT) return;
+    }
+    if (event == EVENT_SYSTEM_FOREGROUND) SetTimer(host, layoutTimer, 40, nullptr);
+    else SetTimer(host, layoutTimer, 100, nullptr);
+}
+
+static void watchShell() {
+    if (shellHook) UnhookWinEvent(shellHook);
+    DWORD explorer = 0;
+    GetWindowThreadProcessId(FindWindowW(L"Shell_TrayWnd", nullptr), &explorer);
+    if (!explorer) { shellHook = nullptr; return; }
+    shellHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE, nullptr, shellEvent,
+        explorer, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+}
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if(message==WM_GETOBJECT && LONG(l)==OBJID_CLIENT && (window==form||window==panel||window==widget))
+        return surfaceAccessible(window,w);
+    if (message == WM_QUERYENDSESSION) return TRUE;
+    if (message == WM_ENDSESSION) {
+        if (w && host) DestroyWindow(host);
+        return 0;
+    }
+    if (window == widget || window == panel) {
+        switch (message) {
+            case WM_MOUSEMOVE: case WM_MOUSELEAVE: {
+                if(message==WM_MOUSEMOVE) {
+                    if(!demo||w!=0x10000){TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,window,0};TrackMouseEvent(&tracking);}
+                    SetCursor(LoadCursorW(nullptr,window==widget||panelActionAt(l)?IDC_HAND:IDC_ARROW));
+                }
+                const bool hot=message==WM_MOUSEMOVE&&(window==widget||panelActionAt(l));
+                if(window==widget&&hot!=widgetHot) {
+                    widgetHoverFrom=widgetHoverAmount();widgetHot=hot;widgetHoverAt=GetTickCount64();
+                } else if(window==panel&&hot!=panelHot) {
+                    panelHoverFrom=panelHoverAmount();panelHot=hot;panelHoverAt=GetTickCount64();
+                } else return 0;
+                if(animateUI()) SetTimer(window,8,15,nullptr);
+                else {widgetHoverAt=panelHoverAt=0;InvalidateRect(window,nullptr,FALSE);}
+                return 0;
+            }
+            case WM_LBUTTONDOWN:
+                if(window==panel&&panelActionAt(l)){
+                    panelDown=true;SetCapture(window);InvalidateRect(window,nullptr,FALSE);
+                }
+                return 0;
+            case WM_TIMER:
+                if(w==8) {
+                    InvalidateRect(window,nullptr,FALSE);
+                    if(GetTickCount64()-(window==panel?panelHoverAt:widgetHoverAt)>=150)KillTimer(window,8);
+                    return 0;
+                }
+                break;
+            case WM_ERASEBKGND: return 1;
+            case WM_PAINT: {
+                PAINTSTRUCT ps;
+                drawWidget(window, BeginPaint(window, &ps), window == panel);
+                EndPaint(window, &ps);
+                return 0;
+            }
+            case WM_PRINTCLIENT: drawWidget(window, (HDC)w, window == panel); return 0;
+            case WM_MOUSEACTIVATE: if (window == widget) return MA_NOACTIVATE; break;
+            case WM_CAPTURECHANGED:
+                if(window==panel){panelDown=false;InvalidateRect(window,nullptr,FALSE);}
+                return 0;
+            case WM_LBUTTONUP: {
+                const bool activate=panelDown&&panelActionAt(l);
+                if(window==panel&&panelDown){
+                    panelDown=false;ReleaseCapture();InvalidateRect(window,nullptr,FALSE);
+                }
+                if (window == widget) {
+                    if (!settings.valid() && !demo) showSettings();
+                    else showPanel();
+                } else if (activate) showSettings();
+                return 0;
+            }
+            case WM_RBUTTONUP: if (window == widget) trayMenu(); return 0;
+            case WM_ACTIVATE: if (window == panel && LOWORD(w) == WA_INACTIVE) ShowWindow(panel, SW_HIDE); break;
+            case WM_CLOSE:
+                if (window == panel) ShowWindow(panel, SW_HIDE);
+                else if (host) DestroyWindow(host);
+                return 0;
+            case WM_DESTROY:
+                if (window == widget && host) DestroyWindow(host);
+                return 0;
+            case WM_KEYDOWN:
+                if (window == panel && w == VK_ESCAPE) { ShowWindow(panel, SW_HIDE); return 0; }
+                if (window == panel && w == VK_RETURN) { showSettings(); return 0; }
+                break;
+        }
+    } else if (window == form) {
+        LRESULT result;
+        if (prefMessage(message,w,l,result)) return result;
+    } else if (window == host) {
+        if (message == taskbarCreated) {
+            trayReady = false;
+            addTray();
+            watchShell();
+            SetTimer(host, layoutTimer, 120, nullptr);
+            return 0;
+        }
+        switch (message) {
+            case updateMessage: {
+                std::unique_ptr<UpdateResult> result(reinterpret_cast<UpdateResult *>(l));
+                CloseHandle(updateThread);updateThread=nullptr;
+                if(result->install) {
+                    if(result->ok&&canRestart()&&startCandidate(*result)) {
+                        CloseHandle(result->file);DestroyWindow(host);return 0;
+                    }
+                    discardUpdate(*result);
+                    updateStatus=tr(L"Update could not start.",L"تعذّر بدء التحديث.");
+                    if(demo)SetPropW(host,L"UpdateFailed",reinterpret_cast<HANDLE>(result->ok?2:1));
+                } else if(result->ok&&newer(result->release.is,ownVersion())>0) {
+                    offered=result->release;updateStatus.clear();
+                    if(demo)SetPropW(host,L"UpdateOffered",reinterpret_cast<HANDLE>(1));
+                } else if(!result->quiet)updateStatus=result->ok?tr(L"Awqat is up to date.",L"أوقات الصلاة محدّث."):
+                    tr(L"Could not check GitHub.",L"تعذّر التحقق من GitHub.");
+                repaintPreferences();
+                if(panel)InvalidateRect(panel,nullptr,FALSE);
+                return 0;
+            }
+            case WM_APP+21:
+                if(demo&&testUpdater())requestUpdate(w!=0);
+                return 0;
+            case WM_APP + 12:
+                if(demo && w<=4) { previewSky=int(w); if(panel) InvalidateRect(panel,nullptr,FALSE); }
+                return 0;
+            case WM_APP + 11:
+                if (demo && (w == 96 || w == 120 || w == 144 || w == 192)) {
+                    previewDpi = UINT(w);
+                    layout();
+                    if (form && previewSettings) {
+                        const int page=prefPage;
+                        DestroyWindow(form);
+                        showSettings();
+                        setPage(page);
+                    }
+                }
+                return 0;
+            case WM_APP + 10:
+                if (reminderTest && w == 3) {
+                    previewPresentation = l != 0;
+                    updateReminder(reminderNow());
+                }
+                if (reminderTest && w <= 2) {
+                    SYSTEMTIME fridayDate{};
+                    fridayDate.wYear = 2027; fridayDate.wMonth = 1; fridayDate.wDay = 1; fridayDate.wHour = 12;
+                    const int64_t at = seconds(fridayDate);
+                    if (w == 2) { testNow += l; updateReminder(testNow); }
+                    else {
+                        previewHadith = l >= 10 && l < 10 + ARRAYSIZE(hadiths) ? int(l - 10) : -1;
+                        const int prayer = l == 2 || previewHadith == 4 ? 2 : previewHadith == 3 ? 5 : 3;
+                        testNow = at - (w == 0 ? leadMinutes(prayer, at) * 60 : 0);
+                        int64_t wake = testNow + 60, record[2]{};
+                        prayerEvent(prayer, at, testNow - 1, testNow, wake, record);
+                    }
+                }
+                return 0;
+            case trayEvent:
+                if (l == WM_RBUTTONUP || l == WM_CONTEXTMENU) trayMenu();
+                else if (l == WM_LBUTTONUP || l == WM_KEYUP) {
+                    if (settings.valid()) showPanel(); else showSettings();
+                }
+                return 0;
+            case WM_COMMAND:
+                switch (LOWORD(w)) {
+                    case toggleCmd: widgetEnabled = !widgetEnabled; layout(); return 0;
+                    case settingsCmd: showSettings(); return 0;
+                    case 103: showPanel(); return 0;
+                    case quitCmd: DestroyWindow(host); return 0;
+                }
+                break;
+            case WM_TIMER:
+                if (w == updateTimer) dailyCheck();
+                else if (w == reminderTimer) updateReminder(reminderNow());
+                else if (w == audioTimer) stopSound();
+                else if (w == layoutTimer) {
+                    KillTimer(host, layoutTimer);
+                    layout();
+                } else if (w == timeTimer) {
+                    tick();
+                    if (sampled % 60 == 0) layout();
+                    if (!trayReady) addTray();
+                }
+                return 0;
+            case WM_DISPLAYCHANGE: case WM_DPICHANGED: case WM_SETTINGCHANGE: case WM_THEMECHANGED:
+                refreshTheme();
+                refreshZone();
+                SetTimer(host, layoutTimer, 100, nullptr);
+                return 0;
+            case WM_TIMECHANGE: case WM_POWERBROADCAST:
+                refreshZone();
+                scheduleDay = 0;
+                tick();
+                return TRUE;
+            case WM_DESTROY:
+                stopSound();
+                Shell_NotifyIconW(NIM_DELETE, &tray);
+                host = nullptr;
+                PostQuitMessage(0);
+                return 0;
+        }
+    }
+    return DefWindowProcW(window, message, w, l);
+}
+
+static HICON createIcon() {
+    const auto screen = GetDC(nullptr);
+    const auto memory = CreateCompatibleDC(screen);
+    const auto bitmap = CreateCompatibleBitmap(screen, 32, 32);
+    const auto mask = CreateBitmap(32, 32, 1, 1, nullptr);
+    const auto old = SelectObject(memory, bitmap);
+    RECT bg{0,0,32,32};
+    const auto base=CreateSolidBrush(RGB(23,33,54));
+    FillRect(memory,&bg,base);
+    DeleteObject(base);
+    const auto gold = CreateSolidBrush(RGB(250,211,135)), green = CreateSolidBrush(RGB(30,55,47));
+    SelectObject(memory, GetStockObject(NULL_PEN));
+    SelectObject(memory, gold);
+    Ellipse(memory, 6, 6, 26, 26);
+    SelectObject(memory, green);
+    Ellipse(memory, 12, 4, 28, 22);
+    SelectObject(memory, mask);
+    PatBlt(memory, 0, 0, 32, 32, BLACKNESS);
+    SelectObject(memory, old);
+    DeleteDC(memory);
+    ReleaseDC(nullptr, screen);
+    ICONINFO info{TRUE, 0, 0, mask, bitmap};
+    const auto result = CreateIconIndirect(&info);
+    DeleteObject(bitmap);
+    DeleteObject(mask);
+    DeleteObject(gold);
+    DeleteObject(green);
+    return result;
+}
+
+static int runWidget(LPCWSTR preview) {
+    demo = preview != nullptr;
+    reminderTest = demo && wcsstr(preview, L"-test");
+    const auto mutexName=demo?L"Local\\AwqatBlood.Preview":L"Local\\AwqatBlood.Widget";
+    const bool takeover=incomingOld!=nullptr;
+    HANDLE mutex=takeover?nullptr:CreateMutexW(nullptr,FALSE,mutexName);
+    if(!takeover&&(!mutex||GetLastError()==ERROR_ALREADY_EXISTS)){
+        if(mutex)CloseHandle(mutex);
+        return mutex?0:2;
+    }
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&automation));
+    wchar_t local[32768];
+    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, ARRAYSIZE(local));
+    if (!length || length >= ARRAYSIZE(local)) { CloseHandle(mutex); return 2; }
+    const auto folder = std::wstring(local) + L"\\AwqatBlood";
+    if (!demo) CreateDirectoryW(folder.c_str(), nullptr);
+    configPath = folder + L"\\settings.ini";
+    if (demo) {
+        settings.lat = 51.5074; settings.lon = -0.1278;
+        settings.method = 1;
+        settings.arabic = !wcsncmp(preview, L"ar", 2);
+        settings.place = tr(L"London", L"لندن");
+        settings.theme = wcsstr(preview, L"light") ? 1 : 2;
+        settings.zone = L"GMT Standard Time";
+        settings.notify = reminderTest;
+        previewSettings = wcsstr(preview,L"-prefs") || wcsstr(preview,L"-setup");
+        if (wcsstr(preview,L"-setup")) {
+            settings.place.clear();
+            settings.zone.clear();
+            settings.lat = settings.lon = NAN;
+            settings.method = -1;
+        }
+        if (reminderTest) {
+            wchar_t wave[MAX_PATH]{};
+            if (GetEnvironmentVariableW(L"AWQAT_TEST_WAV", wave, ARRAYSIZE(wave)) < ARRAYSIZE(wave) && *wave && localWavePath(wave)) {
+                settings.adhan = true;
+                settings.wave = wave;
+            }
+        }
+    } else settings = readSettings();
+    if (!refreshZone()) { settings.zone.clear(); refreshZone(); }
+    instance = GetModuleHandleW(nullptr);
+    icon = createIcon();
+    WNDCLASSW reminderClass{};
+    reminderClass.lpfnWndProc = reminderProcedure;
+    reminderClass.hInstance = instance;
+    reminderClass.lpszClassName = cardClass;
+    reminderClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&reminderClass);
+    for (auto type : {hostClass, widgetClass, panelClass, settingsClass}) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = procedure;
+        wc.hInstance = instance;
+        wc.hCursor = LoadCursorW(nullptr, type == widgetClass ? IDC_HAND : IDC_ARROW);
+        wc.hIcon = icon;
+        wc.hbrBackground = type == settingsClass ? GetSysColorBrush(COLOR_BTNFACE) : nullptr;
+        wc.lpszClassName = type;
+        if (!RegisterClassExW(&wc)) { CloseHandle(mutex); return 2; }
+    }
+    taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    host = CreateWindowExW(WS_EX_TOOLWINDOW, hostClass, L"Awqat", WS_POPUP, 0, 0, 0, 0,
+        nullptr, nullptr, instance, nullptr);
+    widget = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, widgetClass, L"Awqat",
+        WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+    if (!host || !widget) { CloseHandle(mutex); return 2; }
+    rounded(widget);
+    if(takeover) {
+        if(testUpdater()&&GetEnvironmentVariableW(L"AWQAT_TEST_FAIL_START",nullptr,0))return 16;
+        if(!finishTake())return 2;
+        mutex=CreateMutexW(nullptr,FALSE,mutexName);
+        if(!mutex||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
+        if(testUpdater())SetPropW(host,L"UpdateReady",reinterpret_cast<HANDLE>(1));
+    }
+
+    tray.cbSize = sizeof(tray);
+    tray.hWnd = host;
+    tray.uID = 1;
+    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    tray.uCallbackMessage = trayEvent;
+    tray.hIcon = icon;
+    wcscpy_s(tray.szTip, L"Awqat");
+    addTray();
+    watchShell();
+    foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, shellEvent,
+        0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    foregroundLocationHook = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+        shellEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    refreshTheme();
+    tick();
+    layout();
+    if (!settings.valid() || previewSettings) showSettings();
+    checkingDaily=!demo&&GetPrivateProfileIntW(L"Updates",L"Daily",0,updateChoice().c_str());
+    SetTimer(host,updateTimer,60000,nullptr);
+    dailyCheck();
+    MSG message;
+    while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    if (audioPlaying) PlaySoundW(nullptr, nullptr, 0);
+    if (shellHook) UnhookWinEvent(shellHook);
+    if (foregroundHook) UnhookWinEvent(foregroundHook);
+    if (foregroundLocationHook) UnhookWinEvent(foregroundLocationHook);
+    if (form) DestroyWindow(form);
+    if (panel) DestroyWindow(panel);
+    if (card) DestroyWindow(card);
+    DestroyWindow(widget);
+    releaseDrawing();
+    if (icon) DestroyIcon(icon);
+    if (automation) automation->Release();
+    if (SUCCEEDED(com)) CoUninitialize();
+    CloseHandle(mutex);
+    return 0;
+}
+
+extern "C" int awqat_run() {
+    GetDynamicTimeZoneInformation(&zone);
+    int argc = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return 2;
+    int status;
+    if (argc == 2 && !wcscmp(argv[1],L"--check-digits")) {
+        std::wstring mixed;
+        for(wchar_t base:{L'0',wchar_t(0x660),wchar_t(0x6f0)})
+            for(int i=0;i<10;++i)mixed+=wchar_t(base+i);
+        status=latinDigits(mixed)==L"012345678901234567890123456789" &&
+            latinDigits(L"النساء \u200E4:103\u200E")==L"النساء \u200E4:103\u200E" ? 0:1;
+    } else if(argc==2&&!wcscmp(argv[1],L"--check-duration")) {
+        const int minutes[]={0,1,2,3,11,60,82,120,180,182};
+        const LPCWSTR arabic[]={L"بعد 0 دقيقة",L"بعد دقيقة",L"بعد دقيقتين",L"بعد 3 دقائق",L"بعد 11 دقيقة",
+            L"بعد ساعة",L"بعد ساعة و22 دقيقة",L"بعد ساعتين",L"بعد 3 ساعات",L"بعد 3 ساعات ودقيقتين"};
+        const LPCWSTR english[]={L"In 0 minutes",L"In 1 minute",L"In 2 minutes",L"In 3 minutes",L"In 11 minutes",
+            L"In 1 hour",L"In 1 hour and 22 minutes",L"In 2 hours",L"In 3 hours",L"In 3 hours and 2 minutes"};
+        status=0;
+        for(int i=0;i<ARRAYSIZE(minutes);++i)
+            if(durationText(minutes[i],true)!=arabic[i]||durationText(minutes[i],false)!=english[i])status=1;
+    } else if (argc == 4 && (!wcscmp(argv[1], L"--calculate") || !wcscmp(argv[1], L"--compare-local")))
+        status = calculateFile(argv[2], argv[3], !wcscmp(argv[1], L"--compare-local"));
+    else if (argc == 5 && !wcscmp(argv[1], L"--calculate-zone")) {
+        settings.zone = argv[4];
+        status = refreshZone() ? calculateFile(argv[2], argv[3], false, true) : 2;
+    }
+    else if (argc == 3 && !wcscmp(argv[1], L"--preview")) status = runWidget(argv[2]);
+    else if(argc==5&&!wcscmp(argv[1],L"--take-update"))
+        status=beginTake(argv+2)?runWidget(testUpdater()?L"en-dark-test":nullptr):2;
+    else if (argc == 1) status = runWidget(nullptr);
+    else status = 2;
+    LocalFree(argv);
+    return status;
+}

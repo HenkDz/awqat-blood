@@ -1,0 +1,121 @@
+"""Exercise real update processes against a local HTTP server."""
+import ctypes as c
+from ctypes import wintypes as w
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+user = c.WinDLL("user32", use_last_error=True)
+user.GetPropW.argtypes = [w.HWND, w.LPCWSTR]
+user.GetPropW.restype = w.HANDLE
+user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+user.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+walk = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+
+def window(pid=None, prop=None):
+    found = []
+
+    @walk
+    def visit(hwnd, _):
+        name = c.create_unicode_buffer(128)
+        user.GetClassNameW(w.HWND(hwnd), name, len(name))
+        process = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(process))
+        if name.value == "AwqatBlood.Host" and (pid is None or process.value == pid):
+            if prop is None or user.GetPropW(hwnd, prop):
+                found.append(hwnd)
+        return True
+
+    user.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
+def wait(check):
+    until = time.monotonic() + 24
+    while time.monotonic() < until:
+        result = check()
+        if result:
+            return result
+        time.sleep(.06)
+    raise AssertionError("Timed out waiting for update state")
+
+
+baseline, candidate, scratch = map(Path, sys.argv[1:])
+new = candidate.read_bytes()
+digest = hashlib.sha256(new).hexdigest()
+baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
+
+for case in ("wrong checksum", "broken download", "failed start", "success"):
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            assert self.headers["User-Agent"] == "Awqat"
+            assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
+            seen.append(self.path)
+            if self.path.endswith("/latest"):
+                data = json.dumps(dict(tag_name="v0.1.1", draft=False, prerelease=False, body="A local test release.",
+                    assets=[dict(name="Awqat.exe", state="uploaded", size=len(new), digest="sha256:" + digest),
+                            dict(name="Awqat.exe.sha256", state="uploaded")])).encode()
+            elif self.path.endswith("/Awqat.exe.sha256"):
+                data = (("0" * 64 if case == "wrong checksum" else digest) + "  Awqat.exe\n").encode()
+            elif self.path.endswith("/Awqat.exe"):
+                data = new
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[:1024] if data == new and case == "broken download" else data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        folder = scratch / case
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / "Awqat.exe"
+        shutil.copyfile(baseline, target)
+        env = dict(os.environ, AWQAT_TEST_PORT=str(server.server_port), LOCALAPPDATA=str(folder))
+        if case == "failed start":
+            env["AWQAT_TEST_FAIL_START"] = "1"
+        old = subprocess.Popen([str(target.resolve()), "--preview", "en-dark-prefs-test"], env=env)
+        try:
+            hwnd = wait(lambda: window(old.pid))
+            user.PostMessageW(hwnd, 0x8015, 0, 0)
+            wait(lambda: window(old.pid, "UpdateOffered"))
+            assert len(seen) == 1, seen
+            user.PostMessageW(hwnd, 0x8015, 1, 0)
+            if case == "success":
+                restarted = wait(lambda: window(prop="UpdateReady"))
+                assert old.wait(timeout=6) == 0
+                assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+                user.PostMessageW(restarted, 0x0010, 0, 0)
+            else:
+                wait(lambda: window(old.pid, "UpdateFailed"))
+                assert old.poll() is None
+                assert hashlib.sha256(target.read_bytes()).hexdigest() == baseline_hash
+                if case == "wrong checksum":
+                    assert len(seen) == 2, seen
+            print("Update passed:", case, flush=True)
+        finally:
+            if old.poll() is None:
+                hwnd = window(old.pid)
+                if hwnd:
+                    user.PostMessageW(hwnd, 0x0010, 0, 0)
+                try:
+                    old.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    old.terminate()
+                    old.wait(timeout=5)
+            server.shutdown()

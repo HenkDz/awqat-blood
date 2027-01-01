@@ -1,0 +1,65 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: '0.0.30'
+  BLOOD_SHA256: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $scratch = $env:RUNNER_TEMP
+          $zip = "$scratch/blood.zip"
+          curl.exe -fsSL --retry 3 -o $zip "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          if ((Get-FileHash $zip).Hash -ne $env:BLOOD_SHA256) { throw 'BLOOD checksum mismatch' }
+          Expand-Archive $zip "$scratch/blood"
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
+          & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $params = @{ Blood="$scratch/blood/bin/blood.exe"; Clang="$env:ProgramFiles/LLVM/bin/clang.exe" }
+          ./build.ps1 @params -UpdateTest
+          Copy-Item dist/Awqat.exe "$scratch/baseline.exe"
+          ./build.ps1 @params -UpdateTest -UpdateCandidate
+          Copy-Item dist/Awqat.exe "$scratch/candidate.exe"
+          python tests/update.py "$scratch/baseline.exe" "$scratch/candidate.exe" "$scratch/update-test"
+          ./build.ps1 @params
+          Push-Location $scratch
+          npm pack adhan@4.4.6
+          tar -xf adhan-4.4.6.tgz
+          Pop-Location
+          node tests.mjs "$scratch/package" "$scratch"
+          foreach ($check in '--check-digits','--check-duration') {
+            $process = Start-Process ./dist/Awqat.exe -ArgumentList $check -PassThru -Wait
+            if ($process.ExitCode -ne 0) { throw "$check failed" }
+          }
+      - name: Package
+        run: |
+          $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([0-9.]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag does not match package version' }
+          $hash = (Get-FileHash dist/Awqat.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Awqat.exe" | Set-Content dist/Awqat.exe.sha256 -Encoding ascii
+          Copy-Item "docs/release-$version.md" dist/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-files
+          path: |
+            dist/Awqat.exe
+            dist/Awqat.exe.sha256
+            dist/notes.md
+          if-no-files-found: error
