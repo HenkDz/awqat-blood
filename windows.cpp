@@ -389,6 +389,48 @@ static bool buttonBounds(HWND shell, RECT bar, std::vector<RECT> &blocked) {
     return haveTask;
 }
 
+static constexpr float taskbarTitleSize=12.5f,taskbarDetailSize=12.f,taskbarCurveWidth=26;
+static std::wstring widgetLine(const std::wstring &name,const std::wstring &time) {
+    return name+L" \u2009\u200e"+time+L"\u200e";
+}
+static float taskbarTextWidth(const std::wstring &text,float size) {
+    auto line=Surface::layout(text,400,32,size,settings.arabic);
+    DWRITE_TEXT_METRICS metrics{};
+    return line&&SUCCEEDED(line->GetMetrics(&metrics))?metrics.width:0.f;
+}
+static int widgetWidthDip() {
+    static int width=0, switches=-1;
+    static int64_t times[18]{},day=0;
+    const int flags=settings.arabic|(settings.countdown<<1)|(settings.seconds<<2)|(settings.compact<<3)|(settings.valid()<<4);
+    if(width&&flags==switches&&day==scheduleDay&&std::equal(times,times+18,timetable))return width;
+    const bool created=!writingFactory;
+    if(!initDrawing())return 126;
+    switches=flags;day=scheduleDay;
+    std::copy_n(timetable,18,times);
+    float content=0;
+    int64_t largest=0,previous=0;
+    for(int i=0;i<18;++i)if(times[i]&&i%6!=1) {
+        content=std::max(content,taskbarTextWidth(widgetLine(names[settings.arabic][i%6],timeText(times[i])),taskbarTitleSize));
+        if(previous&&i>=6&&i<13)largest=std::max(largest,times[i]-previous);
+        previous=times[i];
+    }
+    const float padding=settings.compact?5.f:7.f;
+    if(content>0) {
+        if(settings.countdown) {
+            const int64_t minute=std::max<int64_t>(1,(largest+59)/60);
+            const int64_t start=std::max<int64_t>(1,(minute/60-1)*60);
+            for(int64_t value=start;value<=minute;++value)
+                content=std::max(content,taskbarTextWidth(shortCountdown(value*60+(settings.seconds?59:0),settings.seconds),taskbarDetailSize));
+        }
+        content+=taskbarCurveWidth+6;
+    }
+    content=std::max(content,taskbarTextWidth(settings.valid()?tr(L"Times unavailable",L"الأوقات غير متاحة"):
+        tr(L"Set place",L"إعداد الموقع"),taskbarTitleSize));
+    width=int(std::ceil(content+2*padding));
+    if(created)releaseDrawing();
+    return width;
+}
+
 static void layout() {
     if (reminder.at) updateReminder(reminderNow());
     HWND shell = FindWindowW(L"Shell_TrayWnd", nullptr);
@@ -429,7 +471,7 @@ static void layout() {
             if (r.right - r.left >= scale(45) && r.right - r.left <= scale(300)) neighbour = r;
         }
     }
-    const int width = scale(settings.countdown ? (settings.compact ? 126 : 146) : 118);
+    const int width = scale(widgetWidthDip());
     const int margin = scale(5);
     const int height = std::min<int>(bar.bottom - bar.top - 2 * margin, scale(settings.compact ? 33 : 38));
     int x = -1;
@@ -459,8 +501,8 @@ static void layout() {
     const int y = bar.top + (bar.bottom - bar.top - height) / 2;
     const RECT desired{x, y, x + width, y + height};
     if(const auto desktop=GetDC(nullptr)){
-        // Sample the taskbar above the item, leaving the entire item clickable.
-        const auto pixel=GetPixel(desktop,x+width/2,bar.top+std::max(1,margin/2));
+        // Sample the gap beside the item at its baseline height.
+        const auto pixel=GetPixel(desktop,x+width+std::max(1,margin/2),y+height/2);
         ReleaseDC(nullptr,desktop);
         if(pixel!=barSample){barSample=pixel;InvalidateRect(widget,nullptr,FALSE);}
     }
@@ -479,6 +521,47 @@ static float widgetHoverAmount() {
     const float end=widgetHot?1.f:0.f;
     const float progress=std::min(1.f,float(GetTickCount64()-widgetHoverAt)/(widgetHot?100.f:150.f));
     return widgetHoverFrom+(end-widgetHoverFrom)*progress;
+}
+static void drawTaskbarSun(Surface &s,float left,float top,Ink plate,bool darkPlate) {
+    static PanelSky miniature;
+    prepareSky(miniature,scheduleDay);
+    if(!miniature.ready)return;
+    const float units=96.f/dpi;
+    const float horizon=(std::floor((top+11)/units)+.5f)*units;
+    const auto point=[&](float t){
+        float x=t*taskbarCurveWidth;
+        const float rise=miniature.dots[1],set=miniature.dots[4];
+        if(rise>0&&set>rise&&set<1) {
+            constexpr float dusk=4.5f;
+            if(t<rise)x=dusk*t/rise;
+            else if(t<=set)x=dusk+(taskbarCurveWidth-2*dusk)*(t-rise)/(set-rise);
+            else x=taskbarCurveWidth-dusk+dusk*(t-set)/(1-set);
+        }
+        const float altitude=skyElevation(t,miniature);
+        const float y=altitude>=0?-10.5f*altitude/(altitude+18):3.3f*std::tanh(-altitude/18);
+        return D2D1::Point2F(left+(settings.arabic?taskbarCurveWidth-x:x),horizon+y);
+    };
+    const float stroke=units;
+    s.stroke(left,horizon,left+taskbarCurveWidth,horizon,
+        color(darkPlate?0xE7EFFB:0x243449,.29f),stroke);
+    auto last=point(0);
+    for(int i=1;i<=18;++i) {
+        const auto next=point(float(i)/18);
+        const float alpha=(last.y+next.y)*.5f>horizon?.24f:.77f;
+        s.stroke(last.x,last.y,next.x,next.y,color(darkPlate?0xE7EFFB:0x243449,alpha),stroke);
+        last=next;
+    }
+    const float fraction=skyFraction(widgetSample,miniature);
+    const auto orb=point(fraction);
+    if(skyElevation(fraction,miniature)<0) {
+        s.dot(orb.x,orb.y,2.55f,color(darkPlate?0xE9F1FF:0x27375B));
+        s.dot(orb.x+(settings.arabic?-1.15f:1.15f),orb.y-1.05f,2.1f,plate);
+    } else {
+        const auto sun=color(darkPlate?0xFFC36E:0x9B530E);
+        s.dot(orb.x,orb.y,4,color(0xF8B457,.16f));
+        s.dot(orb.x,orb.y,3.05f,color(0xF8B457,.27f));
+        s.dot(orb.x,orb.y,2.25f,sun);
+    }
 }
 static void drawWidget(HWND window,HDC target,bool isPanel) {
     if(isPanel){drawSkyPanel(window,target);return;}
@@ -515,18 +598,18 @@ static void drawWidget(HWND window,HDC target,bool isPanel) {
         const auto subdued=readable(soft)>=4.5f?soft:ink;
         const auto timeAccent=color(background<.179f?0xFFD38A:0x703C04);
         const bool rtl=settings.arabic;
-        if(widgetTime.empty())s.text(widgetName,box(4,0,w-8,h),13,ink,rtl,true,false,false,true);
+        if(widgetTime.empty())s.text(widgetName,box(4,0,w-8,h),taskbarTitleSize,ink,rtl,false,false,false,true);
         else {
             const bool second=!countdown.empty();
-            const float x=rtl?7:23;
-            const auto lead=widgetName+L"   \u200E"+widgetTime+L"\u200E";
-            s.text(lead,box(x,second?1:0,w-30,second?h*.53f:h),13,ink,rtl,true);
-            if(second)s.text(countdown,box(x,h*.53f-1,w-30,h*.46f),11,
+            const auto lead=widgetLine(widgetName,widgetTime);
+            const float textWidth=std::max(taskbarTextWidth(lead,taskbarTitleSize),
+                second?taskbarTextWidth(countdown,taskbarDetailSize):0.f);
+            const float left=std::max(2.f,(w-textWidth-taskbarCurveWidth-6)/2);
+            const float textLeft=rtl?left:left+taskbarCurveWidth+6;
+            s.text(lead,box(textLeft,second?1:0,textWidth+1,second?h*.52f:h),taskbarTitleSize,ink,rtl);
+            if(second)s.text(countdown,box(textLeft,h*.49f,textWidth+1,h*.51f),taskbarDetailSize,
                 widgetUrgent&&readable(timeAccent)>=4.5f?timeAccent:subdued,rtl);
-            const auto disc=blendLight(liveSky(widgetSample).stops[2],color(0xF6B561),widgetUrgent?.84f:.19f);
-            const float marker=rtl?w-15:15;
-            s.dot(marker,h*.5f,5.2f,ink);
-            s.dot(marker,h*.5f,4.25f,disc);
+            drawTaskbarSun(s,rtl?left+textWidth+6:left,(h-18)*.5f,plate,darkPlate);
         }
     }
     if(!form&&(!card||!IsWindowVisible(card))&&(!panel||!IsWindowVisible(panel)))releaseDrawing();

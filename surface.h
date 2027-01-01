@@ -104,7 +104,7 @@ struct Surface {
     void stroke(float x,float y,float xx,float yy,Ink c,float w=1) {
         dc->DrawLine(D2D1::Point2F(x,y),D2D1::Point2F(xx,yy),ink(c),w);
     }
-    ComPtr<IDWriteTextLayout> layout(const std::wstring &raw,float w,float h,float size,bool rtl=false,
+    static ComPtr<IDWriteTextLayout> layout(const std::wstring &raw,float w,float h,float size,bool rtl=false,
         bool bold=false,bool wrap=false,bool scripture=false,bool center=false) {
         const auto text=latinDigits(raw);
         ComPtr<IDWriteTextFormat> format;
@@ -148,26 +148,31 @@ static Ink blendLight(Ink a,Ink b,float t) {
     const auto channel=[&](float x,float y){return std::sqrt(x*x*(1-t)+y*y*t);};
     return {channel(a.r,b.r),channel(a.g,b.g),channel(a.b,b.b),1};
 }
-static Ink blendSkyHue(Ink a,Ink b,float t) {
-    struct Hsv {float h,s,v;};
-    const auto hsv=[](Ink c){
-        const float hi=std::max({c.r,c.g,c.b}),lo=std::min({c.r,c.g,c.b}),d=hi-lo;
-        const float h=d==0?0:hi==c.r?(c.g-c.b)/d:hi==c.g?2+(c.b-c.r)/d:4+(c.r-c.g)/d;
-        return Hsv{std::fmod(h+6,6.f),hi==0?0:d/hi,hi};
+static Ink blendSkyLab(Ink a,Ink b,float t) {
+    if(t<=0)return a;
+    if(t>=1)return b;
+    const auto linear=[](float x){return x<=.04045f?x/12.92f:std::pow((x+.055f)/1.055f,2.4f);};
+    const auto lab=[&](Ink c) {
+        const float r=linear(c.r),g=linear(c.g),b=linear(c.b);
+        const float l=std::cbrt(.41222147f*r+.53633254f*g+.05144599f*b);
+        const float m=std::cbrt(.21190350f*r+.68069955f*g+.10739696f*b);
+        const float s=std::cbrt(.08830246f*r+.28171884f*g+.62997870f*b);
+        return Ink{.21045426f*l+.79361779f*m-.00407205f*s,
+            1.97799850f*l-2.42859221f*m+.45059371f*s,
+            .02590404f*l+.78277177f*m-.80867577f*s,1};
     };
-    auto left=hsv(a),right=hsv(b);
-    const auto cool=[](float h){return h>2.75f&&h<5.f;};
-    if(left.h<1.1f&&cool(right.h))left.h+=6;
-    else if(right.h<1.1f&&cool(left.h))right.h+=6;
-    else if(right.h-left.h>3)left.h+=6;
-    else if(left.h-right.h>3)right.h+=6;
-    const float h=std::fmod(left.h+(right.h-left.h)*t,6.f);
-    const float saturation=left.s+(right.s-left.s)*t;
-    const float value=left.v+(right.v-left.v)*t;
-    const auto channel=[&](float k){
-        return value*(1-saturation*std::clamp(std::min(k,4-k),0.f,1.f));
+    const auto v=mixInk(lab(a),lab(b),t);
+    const auto cube=[](float x){return x*x*x;};
+    const float l=cube(v.r+.39633778f*v.g+.21580376f*v.b);
+    const float m=cube(v.r-.10556135f*v.g-.06385417f*v.b);
+    const float s=cube(v.r-.08948418f*v.g-1.29148555f*v.b);
+    const auto srgb=[](float x){
+        x=std::clamp(x,0.f,1.f);
+        return x<=.0031308f?12.92f*x:1.055f*std::pow(x,1.f/2.4f)-.055f;
     };
-    return {channel(std::fmod(5+h,6.f)),channel(std::fmod(3+h,6.f)),channel(std::fmod(1+h,6.f)),1};
+    return {srgb(4.07674166f*l-3.30771159f*m+.23096993f*s),
+        srgb(-1.26843800f*l+2.60975740f*m-.34131940f*s),
+        srgb(-.00419609f*l-.70341861f*m+1.70761470f*s),1};
 }
 static SkyPaint prayerSky(int prayer) {
     static constexpr unsigned colors[6][3]={
@@ -178,7 +183,7 @@ static SkyPaint prayerSky(int prayer) {
         prayer==0?.62f:prayer==5?1.f:0.f};
 }
 static SkyPaint blendSky(SkyPaint a,SkyPaint b,float t) {
-    for(int i=0;i<3;++i)a.stops[i]=blendSkyHue(a.stops[i],b.stops[i],t);
+    for(int i=0;i<3;++i)a.stops[i]=blendSkyLab(a.stops[i],b.stops[i],t);
     a.stars+=(b.stars-a.stars)*t;
     return a;
 }

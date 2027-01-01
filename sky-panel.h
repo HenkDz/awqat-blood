@@ -41,53 +41,53 @@ static struct PanelSky {
     bool ready=false;
 } skyPlot;
 
-static float skyFraction(int64_t time) {
+static float skyFraction(int64_t time,const PanelSky &skyPlot=::skyPlot) {
     return std::clamp(float(time-skyPlot.from)/float(std::max<int64_t>(1,skyPlot.to-skyPlot.from)),0.f,1.f);
 }
-static void prepareSky() {
-    const int start=int((shownDay-scheduleDay)/secondsPerDay+1)*6;
+static void prepareSky(PanelSky &skyPlot=::skyPlot,int64_t day=shownDay) {
+    const int start=int((day-scheduleDay)/secondsPerDay+1)*6;
     int64_t times[6]{};
     if(start>=0&&start+5<ARRAYSIZE(timetable))std::copy_n(timetable+start,6,times);
-    if(skyPlot.day==shownDay&&skyPlot.latitude==settings.lat&&skyPlot.longitude==settings.lon&&
+    if(skyPlot.day==day&&skyPlot.latitude==settings.lat&&skyPlot.longitude==settings.lon&&
         std::equal(times,times+6,skyPlot.times))return;
     skyPlot={};
-    skyPlot.day=shownDay;skyPlot.latitude=settings.lat;skyPlot.longitude=settings.lon;
+    skyPlot.day=day;skyPlot.latitude=settings.lat;skyPlot.longitude=settings.lon;
     std::copy_n(times,6,skyPlot.times);
     auto midnight=[](int64_t day) {
         auto local=calendar(day);SYSTEMTIME utc{};
         return TzSpecificLocalTimeToSystemTimeEx(&zone,&local,&utc)?seconds(utc):day;
     };
-    skyPlot.from=midnight(shownDay);
-    skyPlot.to=midnight(shownDay+secondsPerDay);
+    skyPlot.from=midnight(day);
+    skyPlot.to=midnight(day+secondsPerDay);
     if(start>0&&start<=18&&sampled<skyPlot.from&&timetable[start-1])
         skyPlot.from=std::min(skyPlot.from,timetable[start-1]);
     for(const auto time:times)if(time){skyPlot.from=std::min(skyPlot.from,time-1800);skyPlot.to=std::max(skyPlot.to,time+1800);}
     if(!settings.valid()||skyPlot.to<=skyPlot.from)return;
-    skyPlot.ready=awqat_heights(windowsEpoch+double(shownDay/secondsPerDay),settings.lat,settings.lon,
-        double(skyPlot.from-shownDay)/secondsPerDay,double(skyPlot.to-skyPlot.from)/secondsPerDay/skySteps,
+    skyPlot.ready=awqat_heights(windowsEpoch+double(day/secondsPerDay),settings.lat,settings.lon,
+        double(skyPlot.from-day)/secondsPerDay,double(skyPlot.to-skyPlot.from)/secondsPerDay/skySteps,
         skyPlot.altitude,ARRAYSIZE(skyPlot.altitude))!=0;
     constexpr float gap=11.f/316;
     float previous=0;
-    for(int i=0;i<6;++i){skyPlot.order[i]=i;if(times[i])skyPlot.dots[i]=skyFraction(times[i]);}
+    for(int i=0;i<6;++i){skyPlot.order[i]=i;if(times[i])skyPlot.dots[i]=skyFraction(times[i],skyPlot);}
     std::stable_sort(skyPlot.order,skyPlot.order+6,[&](int a,int b){return times[a]<times[b];});
     for(int rank=0;rank<6;++rank) {
         const int i=skyPlot.order[rank];
         if(times[i])skyPlot.axis[i]=previous=std::clamp(skyPlot.dots[i],previous+gap,1-(6-rank)*gap);
     }
 }
-static float solarAt(float fraction) {
+static float solarAt(float fraction,const PanelSky &skyPlot) {
     const float sample=std::clamp(fraction,0.f,1.f)*skySteps;
     const int index=std::min(skySteps-1,int(sample));
     return float(skyPlot.altitude[index]+(skyPlot.altitude[index+1]-skyPlot.altitude[index])*(sample-index));
 }
-static float skyElevation(float p) {
-    if(!skyPlot.times[1]||!skyPlot.times[4]||skyPlot.dots[4]<=skyPlot.dots[1])return solarAt(p)+.833f;
+static float skyElevation(float p,const PanelSky &skyPlot=::skyPlot) {
+    if(!skyPlot.times[1]||!skyPlot.times[4]||skyPlot.dots[4]<=skyPlot.dots[1])return solarAt(p,skyPlot)+.833f;
     const float rise=skyPlot.dots[1],set=skyPlot.dots[4];
-    const float boundary=solarAt(rise)+(solarAt(set)-solarAt(rise))*std::clamp((p-rise)/(set-rise),0.f,1.f);
-    return solarAt(p)-boundary;
+    const float boundary=solarAt(rise,skyPlot)+(solarAt(set,skyPlot)-solarAt(rise,skyPlot))*std::clamp((p-rise)/(set-rise),0.f,1.f);
+    return solarAt(p,skyPlot)-boundary;
 }
-static D2D1_POINT_2F skyPoint(float p) {
-    const float h=skyElevation(p);
+static D2D1_POINT_2F skyPoint(float p,const PanelSky &skyPlot=::skyPlot) {
+    const float h=skyElevation(p,skyPlot);
     const float height=h>=0?82*h/(h+18):26*std::tanh(-h/18);
     float lo=0,x0=0,hi=1,x1=1;
     for(int i:skyPlot.order)if(skyPlot.times[i]) {
@@ -100,6 +100,7 @@ static D2D1_POINT_2F skyPoint(float p) {
 static int panelPick=-1,panelHover=-1,panelKeyboard=-1;
 static ULONGLONG panelEnter,panelChanged,panelIdle;
 static SkyPaint panelSkyFrom{};
+static bool skyViaAsr;
 static float orbitFrom,moonFrom;
 static float headerFrom[7]{1},rowFrom=-1;
 static float ease(ULONGLONG since,float duration) {
@@ -120,6 +121,10 @@ static SkyPaint panelSkyNow() {
     const auto settled=panelPick>=0?prayerSky(panelPick):
         skyPlot.ready&&!skyPlot.times[1]&&skyElevation(current)>0?prayerSky(2):liveSky(sampled);
     const auto p=ease(panelChanged,510);
+    if(skyViaAsr&&p<1) {
+        const auto asr=prayerSky(3);
+        return p<.5f?blendSky(panelSkyFrom,asr,p*2):blendSky(asr,settled,(p-.5f)*2);
+    }
     return p>=1?settled:blendSky(panelSkyFrom,settled,p);
 }
 static float panelOrbit() {
@@ -141,6 +146,7 @@ static void selectPanel(int index) {
     prepareSky();
     if(index>=0&&!skyPlot.times[index])return;
     panelSkyFrom=panelSkyNow();orbitFrom=panelOrbit();moonFrom=panelMoon();
+    skyViaAsr=ease(panelChanged,510)>=1&&((panelPick==2&&index==4)||(panelPick==4&&index==2));
     float snapshot[7];
     for(int i=0;i<7;++i)snapshot[i]=headerWeight(i);
     std::copy_n(snapshot,7,headerFrom);
@@ -193,6 +199,7 @@ static void openPanelMotion() {
     panelPick=panelHover=panelKeyboard=-1;
     panelEnter=animateUI()?GetTickCount64():0;
     panelChanged=dotChanged=0;rowFrom=-1;
+    skyViaAsr=false;
     KillTimer(panel,10);
     prepareSky();panelMotion();
 }
