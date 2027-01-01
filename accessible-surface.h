@@ -41,6 +41,15 @@ public:
             RECT r{};GetClientRect(window,&r);
             items.push_back({1,ROLE_SYSTEM_PUSHBUTTON,STATE_SYSTEM_FOCUSABLE,target==panel?panelAction():box(0,0,r.right/factor,r.bottom/factor),
                 target==panel?tr(L"Settings",L"الإعدادات"):summaryName,std::wstring(target==widget?summaryTime:L"")});
+            if(target==panel) {
+                prepareSky();
+                for(int i=0;i<6;++i) {
+                    const int state=STATE_SYSTEM_SELECTABLE|STATE_SYSTEM_FOCUSABLE|
+                        (panelPick==i?STATE_SYSTEM_SELECTED:0)|(panelKeyboard==i?STATE_SYSTEM_FOCUSED:0);
+                    items.push_back({i+2,ROLE_SYSTEM_LISTITEM,state,box(12,284+40.f*i,336,40),
+                        std::wstring(names[settings.arabic][i])+L" "+timeText(skyPlot.times[i]),timeText(skyPlot.times[i])});
+                }
+            }
         }
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void **out) override {
@@ -72,7 +81,10 @@ public:
         for(size_t i=0;i<items.size();++i)if(items[i].state&STATE_SYSTEM_FOCUSED)return integer(out,LONG(i+1));
         VariantInit(out);return S_FALSE;
     }
-    HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT *out) override{VariantInit(out);return S_FALSE;}
+    HRESULT STDMETHODCALLTYPE get_accSelection(VARIANT *out) override{
+        if(window==panel&&panelPick>=0)return integer(out,panelPick+2);
+        VariantInit(out);return S_FALSE;
+    }
     HRESULT STDMETHODCALLTYPE get_accDefaultAction(VARIANT v,BSTR *out) override{
         if(get(v))return str(out,tr(L"Activate",L"تفعيل"));*out=nullptr;return S_FALSE;
     }
@@ -106,7 +118,8 @@ public:
     HRESULT STDMETHODCALLTYPE accDoDefaultAction(VARIANT v) override {
         const auto h=get(v);if(!h||h->state&STATE_SYSTEM_UNAVAILABLE)return E_INVALIDARG;
         const bool sent=window==form?PostMessageW(window,WM_APP+13,h->id,0):window==card?
-            PostMessageW(window,WM_COMMAND,h->id,0):PostMessageW(host,WM_COMMAND,window==panel?settingsCmd:103,0);
+            PostMessageW(window,WM_COMMAND,h->id,0):window==panel&&h->id>=2?
+            PostMessageW(window,WM_APP+22,h->id-2,0):PostMessageW(host,WM_COMMAND,window==panel?settingsCmd:103,0);
         return sent?S_OK:E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE put_accName(VARIANT,BSTR) override{return E_NOTIMPL;}

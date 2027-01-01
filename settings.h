@@ -173,6 +173,9 @@ static bool saveSettings(const Settings &value) {
     put(L"AdhanSoundFile", value.wave);
     for (int i = 0; i < 6; ++i)
         put((L"Config_" + std::wstring(adjustmentKeys[i]) + L"_Adjustment").c_str(), std::to_wstring(value.adjustments[i]));
+    wchar_t placement[128]{};
+    if(GetPrivateProfileStringW(L"Window",L"Placement",L"",placement,ARRAYSIZE(placement),configPath.c_str()))
+        content+=L"\r\n[Window]\r\nPlacement="+std::wstring(placement)+L"\r\n";
     const auto temporary = configPath + L".tmp";
     HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;

@@ -1,11 +1,11 @@
 #include <windows.h>
 #ifdef AWQAT_NEW
-#define AWQAT_VERSION 0,1,1,0
-#define AWQAT_VERSION_TEXT "0.1.1"
+#define AWQAT_VERSION 0,1,2,0
+#define AWQAT_VERSION_TEXT "0.1.2"
 #endif
 #ifndef AWQAT_VERSION
-#define AWQAT_VERSION 0,1,0,0
-#define AWQAT_VERSION_TEXT "0.1.0"
+#define AWQAT_VERSION 0,1,1,0
+#define AWQAT_VERSION_TEXT "0.1.1"
 #endif
 2 VERSIONINFO
 FILEVERSION AWQAT_VERSION
@@ -40,3 +40,5 @@ END
 #ifdef AWQAT_TEST
 120 RCDATA "SOURCES.md"
 #endif
+
+201 ICON "docs/images/awqat.ico"

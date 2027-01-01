@@ -15,6 +15,7 @@
 #include <gdiplus.h>
 #include <d2d1.h>
 #include <dwrite_3.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <oleacc.h>
 #include <stdint.h>
@@ -29,6 +30,7 @@
 
 extern "C" int awqat_times(double jd, double lat, double lon, double fajr, double isha, double interval,
     double shadow, int rule, int *results, size_t count);
+extern "C" int awqat_heights(double,double,double,double,double,double *,size_t);
 extern "C" int awqat_next(int64_t now, const int64_t *instants, size_t count);
 extern "C" int awqat_algeria(double jd, double lat, double lon, double shadow, int rule, int *out, size_t count);
 
@@ -251,11 +253,12 @@ static void prayerEvent(int prayer, int64_t at, int64_t previous, int64_t now, i
     }
 }
 
+static int64_t demoClock;
 static void tick() {
     KillTimer(host, timeTimer);
     FILETIME clock;
     GetSystemTimePreciseAsFileTime(&clock);
-    const int64_t now = seconds(clock), day = civilDay(now);
+    const int64_t now = demoClock?demoClock:seconds(clock), day = civilDay(now);
     if (day != scheduleDay) {
         scheduleDay = day;
         for (int i = 0; i < 3; ++i) {
@@ -516,6 +519,7 @@ static void showPanel() {
     y = std::max<int>(y, monitor.rcWork.top);
     SetWindowPos(panel, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW);
     SetForegroundWindow(panel);
+    SetFocus(panel);openPanelMotion();
     InvalidateRect(panel, nullptr, FALSE);
 }
 
@@ -576,6 +580,15 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     if(!demo||w!=0x10000){TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,window,0};TrackMouseEvent(&tracking);}
                     SetCursor(LoadCursorW(nullptr,window==widget||panelActionAt(l)?IDC_HAND:IDC_ARROW));
                 }
+                if(window==panel) {
+                    if(message==WM_MOUSELEAVE)panelLeave();
+                    else {
+                        renewPanelSelection();
+                        const int hit=panelHit(l);
+                        if(hit>=0)SetCursor(LoadCursorW(nullptr,IDC_HAND));
+                        if(hit!=panelHover||panelKeyboard>=0){hoverPanel(hit);panelMotion();}
+                    }
+                }
                 const bool hot=message==WM_MOUSEMOVE&&(window==widget||panelActionAt(l));
                 if(window==widget&&hot!=widgetHot) {
                     widgetHoverFrom=widgetHoverAmount();widgetHot=hot;widgetHoverAt=GetTickCount64();
@@ -592,6 +605,18 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 }
                 return 0;
             case WM_TIMER:
+                if(window==panel&&w==9){
+                    InvalidateRect(panel,nullptr,FALSE);
+                    if(ease(panelEnter,500)==1&&ease(panelChanged,220)==1&&ease(dotChanged,155)==1)KillTimer(panel,9);
+                    return 0;
+                }
+                if(window==panel&&w==10){
+                    KillTimer(panel,10);
+                    const auto now=GetTickCount64();
+                    if(now<panelIdle)SetTimer(panel,10,UINT(panelIdle-now),nullptr);
+                    else {selectPanel(-1);hoverPanel(-1);panelMotion();}
+                    return 0;
+                }
                 if(w==8) {
                     InvalidateRect(window,nullptr,FALSE);
                     if(GetTickCount64()-(window==panel?panelHoverAt:widgetHoverAt)>=150)KillTimer(window,8);
@@ -619,6 +644,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     if (!settings.valid() && !demo) showSettings();
                     else showPanel();
                 } else if (activate) showSettings();
+                else if(!panelActionAt(l)){const auto hit=panelHit(l);selectPanel(hit==panelPick?-1:hit);panelMotion();}
                 return 0;
             }
             case WM_RBUTTONUP: if (window == widget) trayMenu(); return 0;
@@ -630,9 +656,30 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_DESTROY:
                 if (window == widget && host) DestroyWindow(host);
                 return 0;
+            case WM_SHOWWINDOW:
+                if(window==panel&&!w){KillTimer(panel,8);KillTimer(panel,9);KillTimer(panel,10);}
+                break;
+            case WM_APP+22:
+                if(window==panel&&w<6){selectPanel(panelPick==int(w)?-1:int(w));panelMotion();}
+                return 0;
             case WM_KEYDOWN:
-                if (window == panel && w == VK_ESCAPE) { ShowWindow(panel, SW_HIDE); return 0; }
-                if (window == panel && w == VK_RETURN) { showSettings(); return 0; }
+                if(window==panel) {
+                    if(w==VK_ESCAPE){
+                        if(panelPick>=0){selectPanel(-1);hoverPanel(-1);panelMotion();}
+                        else ShowWindow(panel,SW_HIDE);
+                        return 0;
+                    }
+                    if(w==VK_TAB){showSettings();return 0;}
+                    if(w==VK_RETURN){
+                        const int id=panelKeyboard>=0?panelKeyboard:nextIndex>=0?nextIndex%6:0;
+                        selectPanel(panelPick==id?-1:id);panelMotion();return 0;
+                    }
+                    if(w==VK_UP||w==VK_DOWN||w==VK_LEFT||w==VK_RIGHT) {
+                        const int delta=(w==VK_UP||(w==VK_LEFT&&!settings.arabic)||(w==VK_RIGHT&&settings.arabic))?-1:1;
+                        const int base=panelKeyboard>=0?panelKeyboard:panelPick>=0?panelPick:nextIndex>=0?nextIndex%6:0;
+                        hoverPanel((base+delta+6)%6,true);panelMotion();return 0;
+                    }
+                }
                 break;
         }
     } else if (window == form) {
@@ -668,6 +715,21 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             }
             case WM_APP+21:
                 if(demo&&testUpdater())requestUpdate(w!=0);
+                return 0;
+            case WM_APP+23:
+                if(demo&&w<4) {
+                    const double lat[]={36.75,51.51,-33.87,69.65},lon[]={3.04,-.13,151.21,18.96};
+                    const LPCWSTR places[]={L"Algiers",L"London",L"Sydney",L"Tromsø"};
+                    const LPCWSTR arabic[]={L"الجزائر",L"لندن",L"سيدني",L"ترومسو"};
+                    const LPCWSTR zones[]={L"W. Central Africa Standard Time",L"GMT Standard Time",L"AUS Eastern Standard Time",L"W. Europe Standard Time"};
+                    settings.lat=lat[w];settings.lon=lon[w];settings.zone=zones[w];settings.place=tr(places[w],arabic[w]);
+                    settings.notify=false;settings.adhan=false;refreshZone();
+                    settings.adjustments[1]=settings.adjustments[4]=(l&0x10000)?7:0;
+                    SYSTEMTIME date{};date.wYear=2027;date.wMonth=(l&0xff)==6?6:1;date.wDay=21;
+                    date.wHour=(l&0x20000)?WORD((l>>24)&0x1f):w==2?3:12;
+                    demoClock=seconds(date);scheduleDay=sampled=0;tick();
+                    if(panel)InvalidateRect(panel,nullptr,FALSE);
+                }
                 return 0;
             case WM_APP + 12:
                 if(demo && w<=4) { previewSky=int(w); if(panel) InvalidateRect(panel,nullptr,FALSE); }
@@ -752,35 +814,9 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
 }
 
 static HICON createIcon() {
-    const auto screen = GetDC(nullptr);
-    const auto memory = CreateCompatibleDC(screen);
-    const auto bitmap = CreateCompatibleBitmap(screen, 32, 32);
-    const auto mask = CreateBitmap(32, 32, 1, 1, nullptr);
-    const auto old = SelectObject(memory, bitmap);
-    RECT bg{0,0,32,32};
-    const auto base=CreateSolidBrush(RGB(23,33,54));
-    FillRect(memory,&bg,base);
-    DeleteObject(base);
-    const auto gold = CreateSolidBrush(RGB(250,211,135)), green = CreateSolidBrush(RGB(30,55,47));
-    SelectObject(memory, GetStockObject(NULL_PEN));
-    SelectObject(memory, gold);
-    Ellipse(memory, 6, 6, 26, 26);
-    SelectObject(memory, green);
-    Ellipse(memory, 12, 4, 28, 22);
-    SelectObject(memory, mask);
-    PatBlt(memory, 0, 0, 32, 32, BLACKNESS);
-    SelectObject(memory, old);
-    DeleteDC(memory);
-    ReleaseDC(nullptr, screen);
-    ICONINFO info{TRUE, 0, 0, mask, bitmap};
-    const auto result = CreateIconIndirect(&info);
-    DeleteObject(bitmap);
-    DeleteObject(mask);
-    DeleteObject(gold);
-    DeleteObject(green);
-    return result;
+    return static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(201),IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),0));
 }
-
 static int runWidget(LPCWSTR preview) {
     demo = preview != nullptr;
     reminderTest = demo && wcsstr(preview, L"-test");
@@ -800,6 +836,8 @@ static int runWidget(LPCWSTR preview) {
     const auto folder = std::wstring(local) + L"\\AwqatBlood";
     if (!demo) CreateDirectoryW(folder.c_str(), nullptr);
     configPath = folder + L"\\settings.ini";
+    if(demo&&testUpdater()&&GetEnvironmentVariableW(L"AWQAT_TEST_PROFILE",nullptr,0))
+        placementTest=true;
     if (demo) {
         settings.lat = 51.5074; settings.lon = -0.1278;
         settings.method = 1;
@@ -837,7 +875,7 @@ static int runWidget(LPCWSTR preview) {
         wc.lpfnWndProc = procedure;
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(nullptr, type == widgetClass ? IDC_HAND : IDC_ARROW);
-        wc.hIcon = icon;
+        wc.hIcon = LoadIconW(instance,MAKEINTRESOURCEW(201));wc.hIconSm = icon;
         wc.hbrBackground = type == settingsClass ? GetSysColorBrush(COLOR_BTNFACE) : nullptr;
         wc.lpszClassName = type;
         if (!RegisterClassExW(&wc)) { CloseHandle(mutex); return 2; }
@@ -851,9 +889,11 @@ static int runWidget(LPCWSTR preview) {
     rounded(widget);
     if(takeover) {
         if(testUpdater()&&GetEnvironmentVariableW(L"AWQAT_TEST_FAIL_START",nullptr,0))return 16;
+        const auto previousPlacement=previousSettingsPlacement(GetProcessId(incomingOld));
         if(!finishTake())return 2;
         mutex=CreateMutexW(nullptr,FALSE,mutexName);
         if(!mutex||GetLastError()==ERROR_ALREADY_EXISTS)return 2;
+        writeSettingsPlacement(previousPlacement);
         if(testUpdater())SetPropW(host,L"UpdateReady",reinterpret_cast<HANDLE>(1));
     }
 
@@ -908,7 +948,8 @@ extern "C" int awqat_run() {
     int status;
     if(argc==3&&!wcscmp(argv[1],L"--check-package")) {
         wchar_t version[24];
-        status=wcscmp(versionText(ownVersion(),version),argv[2])||testUpdater()?1:0;
+        status=wcscmp(versionText(ownVersion(),version),argv[2])||testUpdater()||
+            !FindResourceW(nullptr,MAKEINTRESOURCEW(201),RT_GROUP_ICON)?1:0;
         for(int id=101;id<=110;++id) {
             DWORD size=0;
             if(!embedded(id,size)||!size)status=1;

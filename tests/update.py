@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import winreg
 
 user = c.WinDLL("user32", use_last_error=True)
 user.GetPropW.argtypes = [w.HWND, w.LPCWSTR]
@@ -48,10 +49,18 @@ def wait(check):
     raise AssertionError("Timed out waiting for update state")
 
 
-baseline, candidate, scratch = map(Path, sys.argv[1:])
+baseline, candidate, scratch = map(Path, sys.argv[1:4])
+target_version = sys.argv[4] if len(sys.argv) > 4 else "v0.1.2"
 new = candidate.read_bytes()
 digest = hashlib.sha256(new).hexdigest()
 baseline_hash = hashlib.sha256(baseline.read_bytes()).hexdigest()
+
+def startup_setting():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            return winreg.QueryValueEx(key, "AwqatBlood")
+    except FileNotFoundError:
+        return None
 
 for case in ("wrong checksum", "broken download", "failed start", "success"):
     seen = []
@@ -65,7 +74,7 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
             assert not self.headers.get("Cookie") and not self.headers.get("Authorization")
             seen.append(self.path)
             if self.path.endswith("/latest"):
-                data = json.dumps(dict(tag_name="v0.1.1", draft=False, prerelease=False, body="A local test release.",
+                data = json.dumps(dict(tag_name=target_version, draft=False, prerelease=False, body="A local test release.",
                     assets=[dict(name="Awqat.exe", state="uploaded", size=len(new), digest="sha256:" + digest),
                             dict(name="Awqat.exe.sha256", state="uploaded")])).encode()
             elif self.path.endswith("/Awqat.exe.sha256"):
@@ -84,6 +93,12 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         folder = scratch / case
         folder.mkdir(parents=True, exist_ok=True)
+        profile = folder / "AwqatBlood"
+        profile.mkdir(exist_ok=True)
+        config = profile / "settings.ini"
+        original_config = "[Awqat]\r\nPlace=London\r\n[Window]\r\nPlacement=120 120 760 560 96 0\r\n".encode("utf-16")
+        config.write_bytes(original_config)
+        startup_before = startup_setting()
         target = folder / "Awqat.exe"
         shutil.copyfile(baseline, target)
         env = dict(os.environ, AWQAT_TEST_PORT=str(server.server_port), LOCALAPPDATA=str(folder))
@@ -107,6 +122,8 @@ for case in ("wrong checksum", "broken download", "failed start", "success"):
                 assert hashlib.sha256(target.read_bytes()).hexdigest() == baseline_hash
                 if case == "wrong checksum":
                     assert len(seen) == 2, seen
+            assert config.read_bytes() == original_config
+            assert startup_setting() == startup_before
             print("Update passed:", case, flush=True)
         finally:
             if old.poll() is None:

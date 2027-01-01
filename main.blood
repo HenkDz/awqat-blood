@@ -91,6 +91,28 @@ fn hour_angle(s: Sky, fraction: f64) -> f64 needs { Math } {
     signed_angle(s.today.sidereal + 360.985647*fraction + s.longitude - ra)
 }
 
+fn solar_height(s: Sky, fraction: f64) -> f64 needs { Math } {
+    let phi = rad(s.latitude)
+    let delta = rad(interpolate(s.today.declination, s.today.declination - s.yesterday.declination,
+        s.tomorrow.declination - s.today.declination, fraction))
+    deg(Math.asin(Math.sin(phi)*Math.sin(delta) + Math.cos(phi)*Math.cos(delta)*Math.cos(rad(hour_angle(s, fraction)))))
+}
+
+@export("awqat_heights")
+pub fn heights(jd: f64, lat: f64, lon: f64, start: f64, step: f64, mut out: [f64]) -> i32 {
+    provide { Math } {
+        let s = sky(jd, lat, lon)
+        let i = 0
+        let fraction = start
+        while i < out.len() {
+            out[i] = solar_height(s, fraction)
+            fraction = fraction + step
+            i = i + 1
+        }
+        1
+    }
+}
+
 // A negative sentinel outside the range of supported UTC times means no solar crossing.
 fn crossing(s: Sky, altitude: f64, side: f64) -> f64 needs { Math } {
     let latitude = rad(s.latitude)
@@ -102,7 +124,7 @@ fn crossing(s: Sky, altitude: f64, side: f64) -> f64 needs { Math } {
     let delta = rad(interpolate(s.today.declination, s.today.declination - s.yesterday.declination,
         s.tomorrow.declination - s.today.declination, fraction))
     let hour = rad(hour_angle(s, fraction))
-    let height = deg(Math.asin(Math.sin(latitude)*Math.sin(delta) + Math.cos(latitude)*Math.cos(delta)*Math.cos(hour)))
+    let height = solar_height(s, fraction)
     let correction = (height - altitude) / (360.0 * Math.cos(delta)*Math.cos(latitude)*Math.sin(hour))
     let result = (fraction + correction) * 1440.0
     if result >= -1440.0 && result <= 2880.0 { result } else { -10000.0 }

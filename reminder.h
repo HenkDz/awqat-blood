@@ -27,7 +27,8 @@ static void quietNotice(int prayer, int64_t at, const std::wstring &text) {
     if (!trayReady) return;
     auto notice = tray;
     notice.uFlags = NIF_INFO;
-    notice.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    notice.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+    notice.hBalloonIcon=tray.hIcon;
     wcsncpy_s(notice.szInfoTitle, prayerTitle(prayer, at), _TRUNCATE);
     wcsncpy_s(notice.szInfo, text.c_str(), _TRUNCATE);
     const BOOL accepted = Shell_NotifyIconW(NIM_MODIFY, &notice);

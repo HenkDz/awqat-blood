@@ -247,6 +247,8 @@ static void pageIcon(Surface &s,int id,float x,float y,Ink ink) {
         line(-6,3,6,3);line(-6,3,-4,0);line(6,3,4,0);
         line(-4,0,-4,-3);line(4,0,4,-3);
         line(-4,-3,-2,-5);line(4,-3,2,-5);line(-2,-5,2,-5);line(-2,5,2,5);
+    } else if(id==3) {
+        ring(6);s.dot(x,y-3,.8f,ink);line(0,-.5f,0,3);
     } else {
         ring(4);
         for(int i=0;i<8;++i){
@@ -368,6 +370,13 @@ static void paintPreferences(HWND window,HDC target) {
         row(VisitRepo,Part::Button,tr(L"GitHub and licences",L"GitHub والتراخيص"));
         wchar_t own[24];versionText(ownVersion(),own);
         s.text(std::wstring(tr(L"Version ",L"الإصدار "))+own+L" · MIT · SIL OFL · CC BY 4.0",mirrored(x,y+7,w,28),15,quietInk(),rtl);
+        ComPtr<IWICImagingFactory> images;
+        ComPtr<IWICBitmap> source;
+        ComPtr<ID2D1Bitmap> logo;
+        if(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&images)))&&
+            SUCCEEDED(images->CreateBitmapFromHICON(icon,&source))&&
+            SUCCEEDED(s.dc->CreateBitmapFromWicBitmap(source.Get(),nullptr,&logo)))
+            s.dc->DrawBitmap(logo.Get(),mirrored(x+w-30,y+7,26,26));
         y+=38;
         if(!updateStatus.empty()){s.text(updateStatus,mirrored(x,y,w,32),14,quietInk(),rtl);y+=32;}
         if(!updateLine().empty()){
@@ -494,6 +503,30 @@ static void hopFocus(bool reverse) {
     prefFocus=keys[(index+(reverse?-1:1)+int(keys.size()))%int(keys.size())];
     repaintPreferences();
 }
+static bool placementTest;
+static std::wstring settingsPlacement(HWND window) {
+    WINDOWPLACEMENT place{sizeof(place)};
+    MONITORINFO screen{sizeof(screen)};
+    if(!GetWindowPlacement(window,&place)||!GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&screen))return {};
+    const auto r=place.rcNormalPosition;
+    wchar_t value[128];
+    swprintf_s(value,L"%ld %ld %ld %ld %u %u",r.left+screen.rcWork.left-screen.rcMonitor.left,
+        r.top+screen.rcWork.top-screen.rcMonitor.top,r.right-r.left,r.bottom-r.top,
+        GetDpiForWindow(window),place.showCmd==SW_SHOWMAXIMIZED?1u:0u);
+    return value;
+}
+static void writeSettingsPlacement(const std::wstring &placement) {
+    if(!placement.empty()&&(!demo||placementTest)&&GetFileAttributesW(configPath.c_str())!=INVALID_FILE_ATTRIBUTES)
+        WritePrivateProfileStringW(L"Window",L"Placement",placement.c_str(),configPath.c_str());
+}
+static std::wstring previousSettingsPlacement(DWORD pid) {
+    for(HWND window=nullptr;(window=FindWindowExW(nullptr,window,settingsClass,nullptr));) {
+        DWORD owner=0;
+        GetWindowThreadProcessId(window,&owner);
+        if(owner==pid)return settingsPlacement(window);
+    }
+    return {};
+}
 static void showSettings() {
     if(demo && !previewSettings)return;
     if(form){SetForegroundWindow(form);return;}
@@ -502,9 +535,36 @@ static void showSettings() {
     const auto style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME;
     RECT bounds{0,0,LONG(760*prefScale),LONG(560*prefScale)};
     AdjustWindowRectExForDpi(&bounds,style,FALSE,0,dpi);
+    LONG x=0,y=0,width=0,height=0;
+    unsigned savedDpi=0,maximized=0;
+    wchar_t saved[128]{};
+    if(!demo||placementTest)GetPrivateProfileStringW(L"Window",L"Placement",L"",saved,ARRAYSIZE(saved),configPath.c_str());
+    const bool valid=swscanf_s(saved,L"%ld %ld %ld %ld %u %u",&x,&y,&width,&height,&savedDpi,&maximized)==6&&
+        std::abs(double(x))<100000&&std::abs(double(y))<100000&&width>=400&&height>=300&&
+        width<=10000&&height<=10000&&savedDpi>=48&&savedDpi<=768;
+    RECT title{x+12,y+6,x+std::min(width-12,190L),y+40};
+    MONITORINFO screen{sizeof(screen)};
+    const auto savedScreen=valid?MonitorFromRect(&title,MONITOR_DEFAULTTONULL):nullptr;
+    const bool restore=savedScreen&&GetMonitorInfoW(savedScreen,&screen)&&
+        title.left>=screen.rcWork.left&&title.top>=screen.rcWork.top&&
+        title.right<=screen.rcWork.right&&title.bottom<=screen.rcWork.bottom;
+    if(!restore) {
+        GetMonitorInfoW(MonitorFromWindow(widget,MONITOR_DEFAULTTONEAREST),&screen);
+        width=std::min(bounds.right-bounds.left,screen.rcWork.right-screen.rcWork.left);
+        height=std::min(bounds.bottom-bounds.top,screen.rcWork.bottom-screen.rcWork.top);
+        x=(screen.rcWork.left+screen.rcWork.right-width)/2;y=(screen.rcWork.top+screen.rcWork.bottom-height)/2;
+    }
     form=CreateWindowExW(0,settingsClass,tr(L"Awqat",L"أوقات الصلاة"),style,
-        CW_USEDEFAULT,CW_USEDEFAULT,bounds.right-bounds.left,bounds.bottom-bounds.top,nullptr,nullptr,instance,nullptr);
+        x,y,width,height,nullptr,nullptr,instance,nullptr);
     if(!form)return;
+    if(restore) {
+        const auto current=GetDpiForWindow(form);
+        width=std::min<LONG>(MulDiv(width,current,savedDpi),screen.rcWork.right-screen.rcWork.left);
+        height=std::min<LONG>(MulDiv(height,current,savedDpi),screen.rcWork.bottom-screen.rcWork.top);
+        SetWindowPos(form,nullptr,std::clamp(x,screen.rcWork.left,screen.rcWork.right-width),
+            std::clamp(y,screen.rcWork.top,screen.rcWork.bottom-height),width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+        prefScale=float(current)/96;
+    }
     setupMode=!settings.valid();
     draft=settings;
     rawLat=std::isfinite(draft.lat)?std::to_wstring(draft.lat):L"";
@@ -520,7 +580,7 @@ static void showSettings() {
     previewTimes();prefPage=prefScroll=prefPopup=prefPressed=prefHot=prefOldHot=0;prefAdvanced=false;prefFocus=Nav;prefKeyboard=false;prefHalf=prefOldHalf=prefDownHalf=0;
     const BOOL immersive=dark;
     DwmSetWindowAttribute(form,DWMWA_USE_IMMERSIVE_DARK_MODE,&immersive,sizeof(immersive));
-    rounded(form);ShowWindow(form,SW_SHOW);SetForegroundWindow(form);SetFocus(form);
+    rounded(form);ShowWindow(form,restore&&maximized?SW_SHOWMAXIMIZED:SW_SHOW);SetForegroundWindow(form);SetFocus(form);
 }
 static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
     result=0;
@@ -621,6 +681,7 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
             if(progress(prefHoverAt,150)==1&&progress(prefPageAt,180)==1)KillTimer(form,uiTimer);
             return true;
         case WM_DESTROY:
+            writeSettingsPlacement(settingsPlacement(form));
             prefEdit=nullptr;DeleteObject(editFont);editFont=nullptr;DeleteObject(editBrush);editBrush=nullptr;
             form=nullptr;hits.clear();
             if((!panel||!IsWindowVisible(panel))&&(!card||!IsWindowVisible(card)))releaseDrawing();

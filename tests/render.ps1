@@ -43,7 +43,7 @@ function Check-Verse($bitmap, $dpi, $background) {
     $outer = Scale 14 $dpi
     $right = Scale 346 $dpi
     $guard = Scale 2 $dpi
-    foreach ($row in @(@(491,540), @(540,589))) {
+    foreach ($row in @(@(535,584), @(584,633))) {
         $top = Scale $row[0] $dpi
         $bottom = Scale $row[1] $dpi
         $ink = 0
@@ -78,14 +78,14 @@ foreach ($language in 'ar','en') {
                 $panel = [AwqatWindows]::Find('AwqatBlood.Panel',$process.Id)
                 $bitmap = Capture $panel -PrintClient
                 try {
-                    if ($bitmap.Width -ne (Scale 360 $dpi) -or $bitmap.Height -ne (Scale 632 $dpi)) {
+                    if ($bitmap.Width -ne (Scale 360 $dpi) -or $bitmap.Height -ne (Scale 676 $dpi)) {
                         throw 'The display work area must fit the unshrunk 200% panel for this test.'
                     }
                     Check-Verse $bitmap $dpi $background
                     $percent = $dpi * 100 / 96
                     $bitmap.Save((Join-Path $OutputDirectory "panel-$language-$theme-$percent.png"))
-                    $y = Scale 491 $dpi
-                    $height = (Scale 589 $dpi) - $y
+                    $y = Scale 535 $dpi
+                    $height = (Scale 633 $dpi) - $y
                     $zoom = [Drawing.Bitmap]::new($bitmap.Width * 3, $height * 3)
                     $graphics = [Drawing.Graphics]::FromImage($zoom)
                     try {

@@ -1,5 +1,7 @@
 # Awqat
 
+<img src="docs/images/icon.png" width="48" alt="Awqat">
+
 ![Prayer panel in Arabic](docs/images/panel.png) ![Settings in Arabic](docs/images/settings.png) ![Asr reminder in Arabic](docs/images/card.png)
 
 Awqat is a Windows 11 taskbar widget for prayer times. It shows the next prayer, today’s times and the Hijri date. It works in Arabic and English. Optional reminders can suggest going to the mosque.

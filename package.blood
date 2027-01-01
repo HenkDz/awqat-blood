@@ -1,6 +1,6 @@
 Package {
     name: "awqat"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "awqat.main"
     ffi: Ffi {
         symbols: ["awqat_*", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "floor", "fabs"]
@@ -8,7 +8,7 @@ Package {
             c_sources: ["windows.cpp"]
             // BLOOD's Windows driver selects the DLL CRT macro even when LINK chooses the static libraries.
             c_flags: ["-std=c++17", "-U_DLL", "-D_ALLOW_RUNTIME_LIBRARY_MISMATCH"]
-            libs: ["user32", "gdi32", "shell32", "shlwapi", "ole32", "oleaut32", "oleacc", "uiautomationcore", "uuid", "dwmapi", "advapi32", "winmm", "comdlg32", "comctl32", "xmllite", "d2d1", "dwrite", "bcrypt", "version", "winhttp"]
+            libs: ["user32", "gdi32", "shell32", "shlwapi", "ole32", "oleaut32", "oleacc", "uiautomationcore", "uuid", "dwmapi", "advapi32", "winmm", "comdlg32", "comctl32", "xmllite", "d2d1", "dwrite", "bcrypt", "version", "winhttp", "windowscodecs"]
         }
     }
 }
