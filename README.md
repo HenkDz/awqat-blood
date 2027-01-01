@@ -5,7 +5,7 @@ Awqat is an offline prayer-time widget for the Windows 11 taskbar.
 <table>
 <tr>
 <td valign="top">
-<img src="docs/images/panel.png" width="360" alt="Arabic dark-mode prayer panel for London, with the current sun position, the next prayer, six daily times and the Quran verse">
+<img src="docs/images/panel.png" width="360" alt="Arabic dark-mode prayer panel for London showing time since Isha, time until Fajr, the six daily times and the Quran verse">
 </td>
 <td valign="top">
 <img src="docs/images/choose-prayer.webp" width="360" alt="Animated Arabic prayer panel: the sun travels toward Maghrib as the sky warms, then returns to the current time">
@@ -23,7 +23,7 @@ Select a prayer in the panel to see its sky. The curve follows the sun’s heigh
 
 The taskbar shows time since the previous prayer in the first half of the interval, then time until the next prayer. Open the panel to see both at once. You can choose the size of the panel and the in-app reminder card.
 
-![The taskbar widget at rest, on hover, in the final 15 minutes and at night, in Arabic dark mode and English light mode](docs/images/taskbar.png)
+![The taskbar widget showing time since Isha, hover, the final 15 minutes before Asr, and time until Fajr, in Arabic dark mode and English light mode](docs/images/taskbar.png)
 
 An early reminder shows the time left and can gently pulse the taskbar. The prayer-time card can encourage you to go to the mosque and show a hadith.
 
