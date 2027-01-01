@@ -1,6 +1,6 @@
 Package {
     name: "awqat"
-    version: "0.1.6"
+    version: "0.1.7"
     entry: "awqat.main"
     ffi: Ffi {
         symbols: ["awqat_*", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "floor", "fabs"]

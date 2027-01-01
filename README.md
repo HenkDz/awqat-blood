@@ -21,7 +21,7 @@ Select a prayer in the panel to see its sky. The curve follows the sun’s heigh
 
 ![Six prayer skies in order: Fajr, sunrise, Dhuhr, Asr, Maghrib and Isha](docs/images/skies.png)
 
-The taskbar shows the next prayer and its time. Between prayers, it shows elapsed time in the first half and time remaining in the second half. You can choose the size of the panel and the in-app reminder card.
+The taskbar shows time since the previous prayer in the first half of the interval, then time until the next prayer. Open the panel to see both at once. You can choose the size of the panel and the in-app reminder card.
 
 ![The taskbar widget at rest, on hover, in the final 15 minutes and at night, in Arabic dark mode and English light mode](docs/images/taskbar.png)
 
@@ -47,7 +47,7 @@ In an x64 Visual Studio Developer PowerShell with the Windows SDK, Clang and BLO
 
 ## بالعربية
 
-أداة لشريط المهام في ويندوز 11 تعرض الصلاة التالية، والوقت المتبقي، ومواقيت اليوم والتاريخ الهجري. اختر أي صلاة في اللوحة لترى سماءها. تعرض بطاقة التذكير المبكر الوقت المتبقي، ويمكن أن يومض شريط المهام بلطف. يمكنك تغيير حجم اللوحة والبطاقة، وتفعيل التذكير بالذهاب إلى المسجد.
+أداة لشريط المهام في ويندوز 11 تعرض الوقت المنقضي منذ الصلاة السابقة في النصف الأول، ثم الوقت المتبقي للصلاة التالية. تعرض اللوحة الوقتين معًا، ومواقيت اليوم والتاريخ الهجري. اختر أي صلاة في اللوحة لترى سماءها. تعرض بطاقة التذكير المبكر الوقت المتبقي، ويمكن أن يومض شريط المهام بلطف. يمكنك تغيير حجم اللوحة والبطاقة، وتفعيل التذكير بالذهاب إلى المسجد.
 
 نزّل **Awqat.exe** من [صفحة الإصدارات](https://github.com/HenkDz/awqat-blood/releases/latest)، واحفظه في مجلد يمكنك الكتابة فيه. اختر المدينة وطريقة الحساب، ثم قارن المواقيت مع مسجدك قبل الاعتماد على التذكيرات.
 
