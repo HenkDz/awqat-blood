@@ -10,6 +10,8 @@ permissions:
 env:
   BLOOD_VERSION: '0.0.30'
   BLOOD_SHA256: cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec
+  LLVM_VERSION: '22.1.0'
+  LLVM_SHA256: b31d5f54942e017cb878e594529723dd629cc7b54c9bf7a331e2dc01e8ea5e75
 jobs:
   windows:
     runs-on: windows-2025
@@ -32,7 +34,12 @@ jobs:
           Expand-Archive $zip "$scratch/blood"
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath
           & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-          $params = @{ Blood="$scratch/blood/bin/blood.exe"; Clang="$env:ProgramFiles/LLVM/bin/clang.exe" }
+          $llvm = "$scratch/llvm.exe"
+          curl.exe -fsSL --retry 3 -o $llvm "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+          if ((Get-FileHash $llvm).Hash -ne $env:LLVM_SHA256) { throw 'LLVM checksum mismatch' }
+          $install = Start-Process $llvm -ArgumentList "/S /D=$scratch\awqat-llvm" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'LLVM installation failed' }
+          $params = @{ Blood="$scratch/blood/bin/blood.exe"; Clang="$scratch/awqat-llvm/bin/clang.exe" }
           ./build.ps1 @params -UpdateTest
           Copy-Item dist/Awqat.exe "$scratch/baseline.exe"
           ./build.ps1 @params -UpdateTest -UpdateCandidate
