@@ -32,7 +32,6 @@
 extern "C" int awqat_times(double jd, double lat, double lon, double fajr, double isha, double interval,
     double shadow, int rule, int *results, size_t count);
 extern "C" int awqat_heights(double,double,double,double,double,double *,size_t);
-extern "C" int awqat_next(int64_t now, const int64_t *instants, size_t count);
 extern "C" int awqat_algeria(double jd, double lat, double lon, double shadow, int rule, int *out, size_t count);
 
 static constexpr int64_t secondsPerDay = 86400, ticksPerSecond = 10000000;
@@ -182,19 +181,34 @@ static float panelShrink = 1.0f;
 static HICON icon;
 static int64_t shownDay, sampled, scheduleDay, demoClock, announced[18];
 static int nextIndex = -1;
+static int64_t liveSince;
 static int64_t timetable[18];
 static std::wstring summaryName, summaryTime, countdown, panelKey, widgetName, widgetTime;
 static int64_t widgetSample=0;
 static bool widgetUrgent,widgetDown;
 static COLORREF barSample=CLR_INVALID;
 
-static std::wstring shortCountdown(int64_t secondsLeft,bool secondsEnabled) {
-    const auto mins=(secondsLeft+(secondsEnabled?0:59))/60;
+static std::wstring shortCountdown(int64_t secondsLeft,bool secondsEnabled,bool elapsed=false) {
+    const auto mins=(secondsLeft+(secondsEnabled||elapsed?0:59))/60;
     std::wstring text;
     if(mins>=60)text=std::to_wstring(mins/60)+tr(L"h ",L" س ");
     text+=std::to_wstring(mins%60)+tr(L"m",L" د");
     if(secondsEnabled)text+=L" "+std::to_wstring(secondsLeft%60)+tr(L"s",L" ث");
+    if(elapsed)return settings.arabic?L"مضى "+text:text+L" elapsed";
     return std::wstring(tr(L"In ",L"بعد "))+text;
+}
+struct PrayerInterval {int next=-1; int64_t previous=0;};
+static PrayerInterval prayerInterval(int64_t now,const int64_t *times,int count) {
+    PrayerInterval interval;
+    for(int i=0;i<count;++i) {
+        if(i%6==1||!times[i])continue;
+        if(times[i]<=now)interval.previous=std::max(interval.previous,times[i]);
+        else if(interval.next<0||times[i]<times[interval.next])interval.next=i;
+    }
+    return interval;
+}
+static int64_t prayerMidpoint(int64_t previous,int64_t next) {
+    return next-(next-previous)/2;
 }
 static bool dark = true;
 #include "surface.h"
@@ -278,7 +292,10 @@ static void tick() {
             std::copy_n(values, 6, timetable + i * 6);
         }
     }
-    nextIndex = awqat_next(now, timetable, ARRAYSIZE(timetable));
+    const auto interval=prayerInterval(now,timetable,ARRAYSIZE(timetable));
+    nextIndex=interval.next;
+    const auto midpoint=interval.previous&&nextIndex>=0?prayerMidpoint(interval.previous,timetable[nextIndex]):0;
+    liveSince=midpoint&&now<midpoint?interval.previous:0;
     shownDay = nextIndex >= 0 ? day + (nextIndex / 6 - 1) * secondsPerDay : day;
     auto title = nextIndex >= 0 ? names[settings.arabic][nextIndex % 6] :
         settings.valid() ? tr(L"Times unavailable", L"الأوقات غير متاحة") : tr(L"Set place", L"إعداد الموقع");
@@ -291,6 +308,7 @@ static void tick() {
     std::wstring left;
     if(settings.countdown) {
         if(entered>=0)left=tr(L"Now",L"الآن");
+        else if(liveSince)left=shortCountdown(now-liveSince,settings.seconds,true);
         else if(remaining)left=shortCountdown(remaining,settings.seconds);
     }
     const std::wstring name=entered>=0?names[settings.arabic][entered%6]:title;
@@ -307,13 +325,14 @@ static void tick() {
         InvalidateRect(widget, nullptr, FALSE);
     }
     if (panel && IsWindowVisible(panel)) {
-        const auto key = std::to_wstring(shownDay) + L"/" + std::to_wstring(nextIndex) + L"/" + std::to_wstring(now/60);
+        const auto key = std::to_wstring(shownDay) + L"/" + std::to_wstring(nextIndex) + L"/" + std::to_wstring(now/60) + L"/" + std::to_wstring(liveSince);
         if (key != panelKey) {
             panelKey = key;
             InvalidateRect(panel, nullptr, FALSE);
         }
     }
     int64_t wake = remaining && settings.seconds ? now + 1 : now + 60 - now % 60;
+    if(liveSince)wake=std::min(wake,midpoint);
     int early=-1;
     for (int i = 0; i < ARRAYSIZE(timetable); ++i) {
         prayerEvent(i % 6, timetable[i], sampled, now, wake, announced[i]);
@@ -437,8 +456,10 @@ static int widgetWidthDip() {
         if(settings.countdown) {
             const int64_t minute=std::max<int64_t>(1,(largest+59)/60);
             const int64_t start=std::max<int64_t>(1,(minute/60-1)*60);
-            for(int64_t value=start;value<=minute;++value)
+            for(int64_t value=start;value<=minute;++value) {
                 content=std::max(content,taskbarTextWidth(shortCountdown(value*60+(settings.seconds?59:0),settings.seconds),taskbarDetailSize));
+                content=std::max(content,taskbarTextWidth(shortCountdown(value*60+(settings.seconds?59:0),settings.seconds,true),taskbarDetailSize));
+            }
         }
         content+=taskbarCurveWidth+6;
     }
@@ -1318,6 +1339,12 @@ extern "C" int awqat_run() {
         if(shortCountdown(59*60,false)!=L"بعد 59 د"||shortCountdown(130*60,false)!=L"بعد 2 س 10 د")status=1;
         settings.arabic=false;
         if(shortCountdown(59*60,false)!=L"In 59m"||shortCountdown(130*60,false)!=L"In 2h 10m")status=1;
+        const int64_t sample[]={100,150,301,0,0,0,701};
+        const auto before=prayerInterval(199,sample,ARRAYSIZE(sample));
+        const auto acrossMidnight=prayerInterval(500,sample,ARRAYSIZE(sample));
+        if(before.previous!=100||before.next!=2||prayerMidpoint(100,301)!=201||
+           acrossMidnight.previous!=301||acrossMidnight.next!=6||
+           shortCountdown(119,false,true)!=L"1m elapsed")status=1;
     } else if (argc == 4 && (!wcscmp(argv[1], L"--calculate") || !wcscmp(argv[1], L"--compare-local")))
         status = calculateFile(argv[2], argv[3], !wcscmp(argv[1], L"--compare-local"));
     else if (argc == 5 && !wcscmp(argv[1], L"--calculate-zone")) {

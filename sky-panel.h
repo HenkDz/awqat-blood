@@ -247,8 +247,11 @@ static void drawSkyPanel(HWND window,HDC target) {
         s.text(L"\u200E"+(i?timeText(at):summaryTime)+L"\u200E",
             box(rtl?panelMargin:panelEdge-100,22,100,45),30,white,!rtl,true);
         if(at) {
-            auto caption=durationText((std::abs(at-now)+59)/60,rtl);
-            if(i&&at<now)caption=rtl?L"منذ "+caption.substr(4):caption.substr(3)+L" ago";
+            const bool elapsed=i?at<now:liveSince!=0;
+            const auto seconds=elapsed?now-(i?at:liveSince):at-now;
+            auto caption=durationText((seconds+(elapsed?0:59))/60,rtl);
+            if(elapsed)caption=rtl?(i?L"منذ ":L"مضى ")+caption.substr(4):
+                caption.substr(3)+(i?L" ago":L" elapsed");
             s.text(caption,box(22,68,316,28),15,white,rtl);
         }
     }

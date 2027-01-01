@@ -21,7 +21,7 @@ Select a prayer in the panel to see its sky. The curve follows the sun’s heigh
 
 ![Six prayer skies in order: Fajr, sunrise, Dhuhr, Asr, Maghrib and Isha](docs/images/skies.png)
 
-The taskbar shows the next prayer, its time and a countdown. You can choose the size of the panel and the in-app reminder card.
+The taskbar shows the next prayer and its time. Between prayers, it shows elapsed time in the first half and time remaining in the second half. You can choose the size of the panel and the in-app reminder card.
 
 ![The taskbar widget at rest, on hover, in the final 15 minutes and at night, in Arabic dark mode and English light mode](docs/images/taskbar.png)
 
