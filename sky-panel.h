@@ -51,6 +51,10 @@ static std::wstring durationText(int64_t minutes,bool rtl) {
     if(remainder)result+=(rtl?L" و":L" and ")+unit(remainder,false);
     return result;
 }
+static std::wstring timeAgo(int64_t seconds,bool rtl) {
+    const auto duration=durationText(seconds/60,rtl);
+    return rtl?L"منذ "+duration.substr(4):duration.substr(3)+L" ago";
+}
 static constexpr float horizonY=170;
 static constexpr int skySteps=144;
 static struct PanelSky {
@@ -242,18 +246,17 @@ static void drawSkyPanel(HWND window,HDC target) {
         const float opacity=headerWeight(i);
         if(opacity<.01f)continue;
         const auto white=color(0xFFFFFF,opacity);
-          const int livePrayer=elapsedIndex>=0?elapsedIndex:nextIndex;
-          const auto at=i?skyPlot.times[i-1]:livePrayer>=0?timetable[livePrayer]:0;
-        s.text(i?names[rtl][i-1]:summaryName,box(rtl?117:panelMargin,22,221,45),30,white,rtl,true);
+        const auto at=i?skyPlot.times[i-1]:nextIndex>=0?timetable[nextIndex]:0;
+        s.text(i?names[rtl][i-1]:summaryName,box(rtl?117:panelMargin,18,221,45),30,white,rtl,true);
         s.text(L"\u200E"+(i?timeText(at):summaryTime)+L"\u200E",
-            box(rtl?panelMargin:panelEdge-100,22,100,45),30,white,!rtl,true);
+            box(rtl?panelMargin:panelEdge-100,18,100,45),30,white,!rtl,true);
         if(at) {
-              const bool elapsed=i?at<now:elapsedIndex>=0;
-              const auto seconds=elapsed?now-at:at-now;
-            auto caption=durationText((seconds+(elapsed?0:59))/60,rtl);
-            if(elapsed)caption=rtl?(i?L"منذ ":L"مضى ")+caption.substr(4):
-                caption.substr(3)+(i?L" ago":L" elapsed");
-            s.text(caption,box(22,68,316,28),15,white,rtl);
+            const auto caption=at<now?timeAgo(now-at,rtl):durationText((at-now+59)/60,rtl);
+            s.text(caption,box(panelMargin,61,panelEdge-panelMargin,22),15,white,rtl);
+        }
+        if(!i&&previousIndex>=0) {
+            const auto caption=std::wstring(names[rtl][previousIndex%6])+L" · "+timeAgo(now-timetable[previousIndex],rtl);
+            s.text(caption,box(panelMargin,82,panelEdge-panelMargin,20),14,color(0xF0F4FA,opacity),rtl);
         }
     }
     if(skyPlot.ready) {

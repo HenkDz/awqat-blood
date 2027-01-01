@@ -180,8 +180,7 @@ static float panelShrink = 1.0f;
 
 static HICON icon;
 static int64_t shownDay, sampled, scheduleDay, demoClock, announced[18];
-static int nextIndex = -1;
-static int elapsedIndex = -1;
+static int previousIndex = -1, nextIndex = -1;
 static int64_t timetable[18];
 static std::wstring summaryName, summaryTime, countdown, panelKey, widgetName, widgetTime;
 static int64_t widgetSample=0;
@@ -295,16 +294,17 @@ static void tick() {
         }
     }
     const auto interval=prayerInterval(now,timetable,ARRAYSIZE(timetable));
+    previousIndex=interval.previous;
     nextIndex=interval.next;
-    const auto lastTime=interval.previous>=0?timetable[interval.previous]:0;
+    const auto lastTime=previousIndex>=0?timetable[previousIndex]:0;
     const auto midpoint=lastTime&&nextIndex>=0?prayerMidpoint(lastTime,timetable[nextIndex]):0;
-    elapsedIndex=midpoint&&now<midpoint?interval.previous:-1;
+    const int elapsedIndex=midpoint&&now<midpoint?previousIndex:-1;
     shownDay = nextIndex >= 0 ? day + (nextIndex / 6 - 1) * secondsPerDay : day;
     auto title = nextIndex >= 0 ? names[settings.arabic][nextIndex % 6] :
         settings.valid() ? tr(L"Times unavailable", L"الأوقات غير متاحة") : tr(L"Set place", L"إعداد الموقع");
     const int64_t remaining = nextIndex >= 0 ? timetable[nextIndex] - now : 0;
     const auto time = remaining ? timeText(timetable[nextIndex]) : std::wstring{};
-    const int entered=lastTime&&now-lastTime<60?interval.previous:-1;
+    const int entered=lastTime&&now-lastTime<60?previousIndex:-1;
     std::wstring left;
     if(settings.countdown) {
         if(entered>=0)left=tr(L"Now",L"الآن");
@@ -316,8 +316,7 @@ static void tick() {
     const auto widgetAt=widgetPrayer>=0?timeText(timetable[widgetPrayer]):time;
     const bool urgent=entered>=0||(remaining>0&&remaining<=900);
     const bool repaint=widgetName!=name||widgetTime!=widgetAt||countdown!=left||widgetUrgent!=urgent||widgetSample/60!=now/60;
-    summaryName=elapsedIndex>=0?names[settings.arabic][elapsedIndex%6]:title;
-    summaryTime=elapsedIndex>=0?timeText(lastTime):time;
+    summaryName=title;summaryTime=time;
     if(repaint) {
         widgetName=name;widgetTime=widgetAt;countdown=left;widgetUrgent=urgent;widgetSample=now;
         const auto tip = latinDigits(widgetName + L"  " + widgetTime + (countdown.empty() ? L"" : L"  ·  " + countdown));
@@ -327,7 +326,7 @@ static void tick() {
         InvalidateRect(widget, nullptr, FALSE);
     }
     if (panel && IsWindowVisible(panel)) {
-        const auto key = std::to_wstring(shownDay) + L"/" + std::to_wstring(nextIndex) + L"/" + std::to_wstring(now/60) + L"/" + std::to_wstring(elapsedIndex);
+        const auto key = std::to_wstring(shownDay) + L"/" + std::to_wstring(nextIndex) + L"/" + std::to_wstring(now/60) + L"/" + std::to_wstring(previousIndex);
         if (key != panelKey) {
             panelKey = key;
             InvalidateRect(panel, nullptr, FALSE);
@@ -1346,6 +1345,7 @@ extern "C" int awqat_run() {
         const auto acrossMidnight=prayerInterval(500,sample,ARRAYSIZE(sample));
         if(before.previous!=0||before.next!=2||prayerMidpoint(100,301)!=201||
            acrossMidnight.previous!=2||acrossMidnight.next!=6||
+           timeAgo(32*60,false)!=L"32 minutes ago"||timeAgo(32*60,true)!=L"منذ 32 دقيقة"||
            shortCountdown(119,false,true)!=L"1m elapsed")status=1;
     } else if (argc == 4 && (!wcscmp(argv[1], L"--calculate") || !wcscmp(argv[1], L"--compare-local")))
         status = calculateFile(argv[2], argv[3], !wcscmp(argv[1], L"--compare-local"));
