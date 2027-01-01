@@ -47,7 +47,10 @@ static void drawSkyPanel(HWND window,HDC target) {
         s.text(caption,box(22,68,316,28),15,white,rtl);
     }
     const auto news=updateLine();
-    if(!news.empty())s.text(news,box(22,166,316,24),12,white,rtl,false,false,false,true);
+    if(!news.empty()) {
+        s.fill(box(94,168,172,19),color(0x0C1533,.76f),9);
+        s.text(news,box(94,168,172,19),12,white,rtl,false,false,false,true);
+    }
     const int start=int((shownDay-scheduleDay)/secondsPerDay+1)*6;
     constexpr int horizonDay=6;
     if(timetable[horizonDay] && timetable[horizonDay+5]>timetable[horizonDay]) {

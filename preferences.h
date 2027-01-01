@@ -271,6 +271,9 @@ static void paintPreferences(HWND window,HDC target) {
         const auto icon=mirrored(19,73+i*48.f,20,42);
         pageIcon(s,i,icon.left+10,icon.top+21,i==prefPage?amber():quietInk());
     }
+    const auto news=updateLine();
+    if(prefPage!=3&&!news.empty())
+        s.text(news,mirrored(14,prefH-45,156,30),12,quietInk(),rtl);
     const float x=208,w=prefW-232;
     s.text(nav[prefPage],mirrored(x,19,w,43),24,contentInk(),rtl,true);
     const auto view=mirrored(x,70,w,prefH-87);

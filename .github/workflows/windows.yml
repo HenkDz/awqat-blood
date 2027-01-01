@@ -59,6 +59,8 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content package.blood -Raw), 'version: "([0-9.]+)"').Groups[1].Value
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag does not match package version' }
+          $check = Start-Process ./dist/Awqat.exe -ArgumentList '--check-package',$version -PassThru -Wait
+          if ($check.ExitCode -ne 0) { throw 'Package resources or version do not match' }
           $hash = (Get-FileHash dist/Awqat.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Awqat.exe" | Set-Content dist/Awqat.exe.sha256 -Encoding ascii
           Copy-Item "docs/release-$version.md" dist/notes.md

@@ -906,7 +906,14 @@ extern "C" int awqat_run() {
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 2;
     int status;
-    if (argc == 2 && !wcscmp(argv[1],L"--check-digits")) {
+    if(argc==3&&!wcscmp(argv[1],L"--check-package")) {
+        wchar_t version[24];
+        status=wcscmp(versionText(ownVersion(),version),argv[2])||testUpdater()?1:0;
+        for(int id=101;id<=110;++id) {
+            DWORD size=0;
+            if(!embedded(id,size)||!size)status=1;
+        }
+    } else if (argc == 2 && !wcscmp(argv[1],L"--check-digits")) {
         std::wstring mixed;
         for(wchar_t base:{L'0',wchar_t(0x660),wchar_t(0x6f0)})
             for(int i=0;i<10;++i)mixed+=wchar_t(base+i);
