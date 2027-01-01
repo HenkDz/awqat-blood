@@ -26,7 +26,8 @@ static void setDaily(bool value) {
     if(!demo && WritePrivateProfileStringW(L"Updates",L"Daily",value?L"1":L"0",updateChoice().c_str()))
         checkingDaily=value;
 }
-static bool fetchRelease(std::wstring address,size_t limit,std::vector<BYTE> &bytes,bool api) {
+static bool fetchRelease(std::wstring address,size_t limit,std::vector<BYTE> &bytes,bool api,
+    void (*progress)(size_t,DWORD)=nullptr) {
     const bool testing=testUpdater();
     wchar_t portText[10]{};
     const auto port=testing&&GetEnvironmentVariableW(L"AWQAT_TEST_PORT",portText,ARRAYSIZE(portText))?_wtoi(portText):0;
@@ -56,10 +57,17 @@ static bool fetchRelease(std::wstring address,size_t limit,std::vector<BYTE> &by
                 if(WinHttpQueryHeaders(request,WINHTTP_QUERY_LOCATION,nullptr,next,&len,nullptr)){address=next;moved=true;}
             } else if(status==200) {
                 BYTE block[16384];DWORD got=0;
+                DWORD length=0;
+                if(progress) {
+                    DWORD size=sizeof(length);
+                    if(!WinHttpQueryHeaders(request,WINHTTP_QUERY_CONTENT_LENGTH|WINHTTP_QUERY_FLAG_NUMBER,
+                        nullptr,&length,&size,nullptr))length=0;
+                }
                 while(GetTickCount64()<deadline&&WinHttpReadData(request,block,sizeof(block),&got)) {
                     if(!got){ok=true;break;}
                     if(bytes.size()+got>limit)break;
                     bytes.insert(bytes.end(),block,block+got);
+                    if(progress)progress(bytes.size(),length);
                 }
             }
         }
@@ -225,6 +233,7 @@ static void requestUpdate(bool install,bool quiet=false) {
     updateThread=CreateThread(nullptr,0,updateWork,request.get(),0,nullptr);
     if(updateThread) {
         request.release();
+        if(install&&audioProcess)stopSound();
         if(!quiet)updateStatus=install?tr(L"Downloading…",L"جارٍ التنزيل…"):tr(L"Checking…",L"جارٍ التحقق…");
     }
 }

@@ -1,6 +1,6 @@
 #include "hadith.h"
-static constexpr UINT_PTR reminderTimer = 3, audioTimer = 4;
-static constexpr int going = 301, later = 302;
+static constexpr UINT_PTR reminderTimer = 3;
+static constexpr int going = 301, later = 302, stopAdhan = 303;
 static bool reminderTest, previewPresentation, persistentEarlyTest, earlyAccent;
 static int previewHadith = -1;
 static int64_t testNow;
@@ -10,6 +10,7 @@ static struct Reminder {
     bool deferred = false;
     bool early = false;
 } reminder;
+static bool plainReminder() {return !settings.notify||!settings.mosque;}
 static int64_t earlyDay, earlyAt;
 static int earlyPrayer = -1;
 enum EarlyState { EarlyShown=1, EarlyDismissed=2, EarlyQuietNotice=4, EarlyPulsed=8, EarlyAcknowledged=16, EarlyCompleted=32 };
@@ -95,14 +96,11 @@ static bool presentation() {
     return monitor && GetMonitorInfoW(monitor, &info) && fullScreen(monitor, info.rcMonitor);
 }
 
-static void stopSound() {
-    if (audioPlaying) PlaySoundW(nullptr, nullptr, 0);
-    audioPlaying = false;
-    KillTimer(host, audioTimer);
-}
-
 static void clearReminder() {
-    if (card) ShowWindow(card, SW_HIDE);
+    if (card && IsWindowVisible(card)) {
+        ShowWindow(card, SW_HIDE);
+        if(!form&&(!panel||!IsWindowVisible(panel)))releaseDrawing();
+    }
     reminder = {};
     KillTimer(host, reminderTimer);
 }
@@ -128,7 +126,7 @@ static LPCWSTR encouragement() {
 static void updateReminder(int64_t now);
 
 static const Hadith *cardHadith() {
-    if (reminder.early || !settings.hadith) return nullptr;
+    if (reminder.early || plainReminder() || !settings.hadith) return nullptr;
     if (reminderTest && previewHadith >= 0) return &hadiths[previewHadith];
     const auto use = friday(reminder.prayer, reminder.at) ? HadithUse::Friday :
         reminder.prayer == 0 || reminder.prayer == 5 ? HadithUse::DawnNight : HadithUse::General;
@@ -145,18 +143,20 @@ static constexpr int cardWidth=420;
 static float cardZoom=1;
 static float cardActionY=132, cardQuoteHeight=0, cardQuoteWidth=372;
 static float reminderWidth() { return reminder.early?360.f:cardWidth; }
-static bool cardHasLater() { return !reminder.early && reminder.snoozes<2; }
+static bool cardHasLater() { return !reminder.early && !plainReminder() && reminder.snoozes<2; }
 static int cardHot,cardOldHot,cardDown;
 static ULONGLONG cardHoverAt;
 static Box cardButton(int id) {
+    if(id==stopAdhan)return box(141,17,138,32);
     if(reminder.early) return box(settings.arabic?16:252,cardActionY,92,36);
-    const bool primary=id==going, single=reminder.snoozes>=2;
+    const bool primary=id==going, single=!cardHasLater();
     const float width=single?388:primary?208:170;
     const float x=single?16:primary?16:234;
     return box(settings.arabic?cardWidth-x-width:x,cardActionY,width,42);
 }
 static LPCWSTR cardButtonText(int id) {
-    if(reminder.early) return tr(L"Okay",L"حسنًا");
+    if(id==stopAdhan)return tr(L"Stop Adhan",L"إيقاف الأذان");
+    if(reminder.early || plainReminder()) return tr(L"Okay",L"حسنًا");
     return id==going?tr(L"I’m going to the mosque",L"ذاهب إلى المسجد"):
         tr(L"Remind me in 5 minutes",L"ذكّرني بعد 5 دقائق");
 }
@@ -174,15 +174,16 @@ static void drawCard(HWND window,HDC target) {
         s.text(earlyCountdown(reminderNow()),box(18,74,width-36,27),15,contentInk(),rtl,true);
         if(settings.mosque)
             s.text(earlyEncouragement(),box(18,104,width-36,40),15,quietInk(),rtl,false,true);
-    } else s.text(encouragement(),box(18,77,384,47),15,contentInk(),rtl,false,true);
+    } else s.text(plainReminder()?tr(L"It’s time to pray.",L"حان وقت الصلاة."):encouragement(),
+        box(18,77,384,47),15,contentInk(),rtl,false,true);
     if(const auto item=cardHadith()) {
         const bool ar=rtl||!*item->english;
         s.stroke(18,126,402,126,controlInk());
         s.text(ar?item->arabic:item->english,box(ar?396-cardQuoteWidth:24,139,cardQuoteWidth,cardQuoteHeight),ar?24:15,contentInk(),ar,false,true,ar);
         s.text(rtl?item->sourceAr:item->sourceEn,box(20,147+cardQuoteHeight,380,22),12,quietInk(),rtl);
     }
-    for(int id:{going,later}) {
-        if(id==later&&!cardHasLater())continue;
+    for(int id:{going,later,stopAdhan}) {
+        if((id==later&&!cardHasLater()) || (id==stopAdhan&&(reminder.early||!prayerAudio())))continue;
         const bool down=cardDown==id, primary=id==going&&!reminder.early;
         const auto b=down?pressBox(cardButton(id)):cardButton(id);
         const float elapsed=float(GetTickCount64()-cardHoverAt);
@@ -201,8 +202,8 @@ static void hoverCard(HWND window,int next) {
 }
 static int cardAt(LPARAM l) {
     const float x=GET_X_LPARAM(l)*96.f/(dpi*cardZoom),y=GET_Y_LPARAM(l)*96.f/(dpi*cardZoom);
-    for(int id:{going,later}) {
-        if(id==later&&!cardHasLater())continue;
+    for(int id:{going,later,stopAdhan}) {
+        if((id==later&&!cardHasLater()) || (id==stopAdhan&&(reminder.early||!prayerAudio())))continue;
         const auto r=cardButton(id);
         if(x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom)return id;
     }
@@ -236,13 +237,14 @@ static LRESULT CALLBACK reminderProcedure(HWND window, UINT message, WPARAM w, L
         }
         case WM_COMMAND:
             if (!reminder.at || !IsWindowVisible(window)) return 0;
+            if (LOWORD(w) == stopAdhan && !reminder.early && prayerAudio())stopSound();
             if (LOWORD(w) == going) {
                 if(reminder.early) { recordEarly(EarlyDismissed);stopPulse(true); }
-                else stopSound();
+                else if(prayerAudio())stopSound();
                 clearReminder();
             }
             if (LOWORD(w) == later && cardHasLater()) {
-                stopSound();
+                if(prayerAudio())stopSound();
                 ++reminder.snoozes;
                 reminder.due = reminderNow() + 300;
                 updateReminder(reminderNow());
@@ -270,10 +272,10 @@ static void updateReminder(int64_t now) {
             if(quietNotice(reminder.prayer,reminder.at,text))recordEarly(EarlyQuietNotice);
         } else if (!reminder.early && !reminder.deferred && now >= reminder.due) {
             reminder.deferred = true;
-            quietNotice(reminder.prayer, reminder.at, tr(L"It’s time to pray.", L"حان وقت الصلاة."));
+            if(settings.notify)quietNotice(reminder.prayer, reminder.at, tr(L"It’s time to pray.", L"حان وقت الصلاة."));
         }
         if (card) ShowWindow(card, SW_HIDE);
-        if(!reminder.early)stopSound();
+        if(!reminder.early&&prayerAudio())stopSound();
     }
     if (reminder.deferred && now - reminder.at >= 1200) { clearReminder(); return; }
     if (now < reminder.due || quiet) {
@@ -376,18 +378,15 @@ static void syncEarly(int prayer,int64_t at,int64_t day,int64_t now,int64_t &wak
 
 static void notifyPrayer(int prayer, int64_t at, int64_t now) {
     if (prayer == 1 || (demo && !reminderTest)) return;
-        if(reminder.early)clearReminder();
-        const bool quiet = presentation();
-        if (settings.notify && settings.mosque) {
-            reminder = {prayer, 0, at, at, false};
-            updateReminder(now);
-        } else if (settings.notify) quietNotice(prayer, at, tr(L"It’s time to pray.", L"حان وقت الصلاة."));
-        if (!quiet && settings.adhan && !settings.wave.empty()) {
-            stopSound();
-            audioPlaying = PlaySoundW(settings.wave.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) != FALSE;
-            if (audioPlaying) {
-                SetTimer(host, audioTimer, 30000, nullptr);
-                if (reminderTest) SetPropW(host, L"AudioStarted", (HANDLE)1);
-            }
-        }
+    if(reminder.early)clearReminder();
+    const bool quiet=presentation();
+    if(!quiet && settings.adhan) {
+        if(audioPreview)stopSound();
+        playPrayerAdhan(prayer);
+    }
+    if((settings.notify&&settings.mosque) || settings.adhan) {
+        if(card&&IsWindowVisible(card))ShowWindow(card,SW_HIDE);
+        reminder={prayer,0,at,at,false,false};
+        updateReminder(now);
+    } else if(settings.notify)quietNotice(prayer,at,tr(L"It’s time to pray.",L"حان وقت الصلاة."));
 }

@@ -99,7 +99,7 @@ handoff_cases = {
 }
 at = int(datetime(2027, 1, 21, 16, 30, tzinfo=timezone.utc).timestamp()) + 11644473600
 for case in ("wrong checksum", "broken download", "failed start", "success", "first setup", *handoff_cases):
-    target_version, new, digest = "v0.1.5", first_build, first_digest
+    target_version, new, digest = "v0.1.6", first_build, first_digest
     handoff = handoff_cases.get(case)
     seen = []
 
@@ -209,7 +209,7 @@ for case in ("wrong checksum", "broken download", "failed start", "success", "fi
                     digest = hashlib.sha256(new).hexdigest()
                     card = window(folder=folder, prop="EarlyMinutes", kind="Reminder")
                     assert not card or not user.IsWindowVisible(card)
-                    target_version = "v0.1.6"
+                    target_version = "v0.1.7"
                     user.PostMessageW(restarted, 0x8015, 0, 0)
                     wait(lambda: user.GetPropW(restarted, "UpdateOffered"))
                     user.PostMessageW(restarted, 0x8015, 1, 0)

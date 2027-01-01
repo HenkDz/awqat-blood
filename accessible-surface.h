@@ -26,10 +26,12 @@ public:
                     case Part::Field:role=ROLE_SYSTEM_TEXT;value=currentField(h.id);break;
                     case Part::Choice:role=ROLE_SYSTEM_COMBOBOX;state|=h.id==prefPopup?STATE_SYSTEM_EXPANDED:STATE_SYSTEM_COLLAPSED;break;
                     case Part::Number:role=ROLE_SYSTEM_SPINBUTTON;value=numberLabel(h.id);break;
+                    case Part::Slider:role=ROLE_SYSTEM_SLIDER;value=std::to_wstring(shownVolume())+L"%";break;
                     case Part::Page:role=ROLE_SYSTEM_PAGETAB;if(h.id==Nav+prefPage)state|=STATE_SYSTEM_SELECTED;break;
-                    case Part::Row:role=ROLE_SYSTEM_LISTITEM;break;
+                    case Part::Row:role=ROLE_SYSTEM_LISTITEM;if(pickedVoice(h.id))state|=STATE_SYSTEM_SELECTABLE|STATE_SYSTEM_SELECTED;break;
                     default:break;
                 }
+                if(h.id==BrowseSound && pickedVoice(h.id))state|=STATE_SYSTEM_SELECTED;
                 if(h.id==focus)state|=STATE_SYSTEM_FOCUSED;
                 items.push_back({h.id,role,state,h.rect,h.name,value});
             }
@@ -37,7 +39,8 @@ public:
             factor*=cardZoom;
             if(reminder.early)items.push_back({0,ROLE_SYSTEM_STATICTEXT,STATE_SYSTEM_READONLY,box(18,10,324,91),
                 std::wstring(prayerTitle(reminder.prayer,reminder.at))+L" "+timeText(reminder.at),earlyCountdown(reminderNow())});
-            for(int id:{going,later})if(id!=later||cardHasLater())
+            for(int id:{going,later,stopAdhan})if((id!=later||cardHasLater()) &&
+                (id!=stopAdhan||(!reminder.early&&prayerAudio())))
                 items.push_back({id,ROLE_SYSTEM_PUSHBUTTON,0,cardButton(id),cardButtonText(id),{}});
         } else {
             if(target==panel)factor*=panelShrink;

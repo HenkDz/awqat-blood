@@ -15,13 +15,14 @@ static constexpr Method methods[] = {
 };
 
 struct Settings {
-    std::wstring place, wave, zone;
+    std::wstring place, wave, zone, voice, fajrWave, fajrVoice;
     double lat = NAN, lon = NAN;
     int method = -1, rule = 0, ahead = 10, fridayAhead = 30, adjustments[6]{}, hijri = 0, theme = 0;
     bool mosque = true, hadith = true, flash = true;
     bool arabic = false, hanafi = false, notify = true, adhan = false;
     bool countdown = true, seconds = false, compact = false;
     int popupSize = 1, reminderSize = 1;
+    int adhanVolume = 65;
     bool valid() const {
         return !place.empty() && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
             method >= 0 && method < ARRAYSIZE(methods);
@@ -44,10 +45,14 @@ static double coordinate(const std::wstring &s) {
     return end != s.c_str() && !*end && std::isfinite(value) ? value : NAN;
 }
 
-static bool localWavePath(const std::wstring &path) {
-    return path.empty() || (!PathIsUNCW(path.c_str()) && !PathIsRelativeW(path.c_str()) &&
-        !_wcsicmp(PathFindExtensionW(path.c_str()), L".wav") &&
-        GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_FIXED);
+static bool localAudioPath(const std::wstring &path) {
+    if(path.empty())return true;
+    if(path.size()<4 || path[1]!=L':' || path[2]!=L'\\' || path.find(L':',2)!=path.npos || path.find(L'"')!=path.npos ||
+        GetDriveTypeW(path.substr(0,3).c_str())!=DRIVE_FIXED)return false;
+    const auto extension=PathFindExtensionW(path.c_str());
+    for(const auto allowed:{L".mp3",L".wav",L".m4a",L".ogg"})
+        if(!_wcsicmp(extension,allowed))return true;
+    return false;
 }
 
 static const wchar_t *adjustmentKeys[] = {L"Fajr", L"Shuruq", L"Dhuhr", L"Asr", L"Maghrib", L"Isha"};
@@ -84,7 +89,13 @@ static Settings fromFields(Fields fields, bool original) {
     value.theme = fields[L"Theme"] == L"Dark" ? 2 : fields[L"Theme"] == L"Light" ? 1 : 0;
     value.zone = fields[L"TimeZone"];
     value.wave = fields[L"AdhanSoundFile"];
-    if (!localWavePath(value.wave)) value.wave.clear();
+    if (!localAudioPath(value.wave)) value.wave.clear();
+    value.voice=fields[L"AdhanVoice"];
+    if(value.voice.empty()&&!value.wave.empty())value.voice=L"file";
+    value.fajrVoice=fields[L"FajrAdhanVoice"];
+    value.fajrWave=fields[L"FajrAdhanFile"];
+    if(!localAudioPath(value.fajrWave))value.fajrWave.clear();
+    value.adhanVolume=number(fields[L"AdhanVolume"],65,0,100);
     auto sound = fields[L"AdhanSound"];
     value.adhan = !sound.empty() && sound != L"None";
     for (int i = 0; i < 6; ++i)
@@ -182,6 +193,10 @@ static bool saveSettings(const Settings &value) {
     put(L"ReminderSize", std::to_wstring(value.reminderSize));
     put(L"AdhanSound", value.adhan ? L"File" : L"None");
     put(L"AdhanSoundFile", value.wave);
+    put(L"AdhanVoice",value.voice);
+    put(L"FajrAdhanVoice",value.fajrVoice);
+    put(L"FajrAdhanFile",value.fajrWave);
+    put(L"AdhanVolume",std::to_wstring(value.adhanVolume));
     for (int i = 0; i < 6; ++i)
         put((L"Config_" + std::wstring(adjustmentKeys[i]) + L"_Adjustment").c_str(), std::to_wstring(value.adjustments[i]));
     wchar_t placement[128]{};

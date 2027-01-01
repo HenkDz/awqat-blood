@@ -1,14 +1,14 @@
 #include <windows.h>
 #ifdef AWQAT_NEXT
+#define AWQAT_VERSION 0,1,7,0
+#define AWQAT_VERSION_TEXT "0.1.7"
+#elif defined(AWQAT_NEW)
 #define AWQAT_VERSION 0,1,6,0
 #define AWQAT_VERSION_TEXT "0.1.6"
-#elif defined(AWQAT_NEW)
-#define AWQAT_VERSION 0,1,5,0
-#define AWQAT_VERSION_TEXT "0.1.5"
 #endif
 #ifndef AWQAT_VERSION
-#define AWQAT_VERSION 0,1,4,0
-#define AWQAT_VERSION_TEXT "0.1.4"
+#define AWQAT_VERSION 0,1,5,0
+#define AWQAT_VERSION_TEXT "0.1.5"
 #endif
 2 VERSIONINFO
 FILEVERSION AWQAT_VERSION
@@ -44,4 +44,5 @@ END
 120 RCDATA "SOURCES.md"
 #endif
 
+121 RCDATA "assets/adhan-aaqib.mp3"
 201 ICON "docs/images/awqat.ico"

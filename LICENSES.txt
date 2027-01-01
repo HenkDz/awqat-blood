@@ -19,6 +19,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Adhan audio recordings
+
+The recordings below were converted to mono MP3 and loudness-matched. Some
+have introductory or trailing material trimmed. Their audio licences are
+separate from the application licence.
+
+- Aaqib Azeez, uploaded by Atcovi. CC0 1.0.
+  https://commons.wikimedia.org/wiki/File:The_Adhan_-_Muslim_Call_to_Prayer_-_Aaqib_Azeez.mp3
+- Asim Javed, Friday prayer recording. CC0 1.0. Post-Adhan supplication removed.
+  https://archive.org/details/icr-friday-prayer-1st-adhan-17th-may-2024-9th-dhul-qadah-1445-by-asim-javed
+- Adam-synagda, Beautiful Adhan. CC0 1.0.
+  https://commons.wikimedia.org/wiki/File:Beautiful_adhan.ogg
+- Andrewler, Azan. CC BY-SA 4.0. Converted and post-Adhan supplication removed.
+  The edited recording remains under CC BY-SA 4.0.
+  https://commons.wikimedia.org/wiki/File:Azan.ogg
+- Kuala Lumpur, recording outside the KLCC mosque. CC0 1.0. Intro trimmed.
+  https://archive.org/details/AzanZhurMasjidKlcc
+- Fraguando, recording outside Hassan II Mosque. CC BY-SA 4.0.
+  The converted recording remains under CC BY-SA 4.0.
+  https://commons.wikimedia.org/wiki/File:Llamada_a_oraci%C3%B3n_Mezquita_Hassan_II.wav
+- Besim Azemi at Malmö Mosque, recording by Islamic Center Malmö. CC BY 3.0.
+  Audio extracted, converted and post-Adhan supplication removed.
+  https://commons.wikimedia.org/wiki/File:Eid_al-Fitr_Fajr_azan_at_Malm%C3%B6_Mosque_-_19_August_2012.webm
+  https://www.youtube.com/watch?v=0IHfm4Y82xA
+
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+CC BY 3.0: https://creativecommons.org/licenses/by/3.0/
 Batoul Apps Adhan JS (solar calculation, adapted), https://github.com/batoulapps/adhan-js
 
 The MIT License (MIT)

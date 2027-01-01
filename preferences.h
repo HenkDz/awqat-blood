@@ -3,9 +3,10 @@
 enum PrefId { CityQuery=201, ManualPlace, Latitude, Longitude, ZoneChoice, MethodChoice, SchoolChoice,
     HighChoice, ApplyTimes, Advanced, NotifyChoice, MosqueChoice, HadithChoice, SoundChoice, Reminder,
     FridayReminder, BrowseSound, LanguageChoice, ThemeChoice, CountdownChoice, SecondsChoice, CompactChoice, StartupChoice, DailyChoice, CheckUpdate, InstallUpdate, VisitRepo,
-    PopupSizeChoice, ReminderSizeChoice, FlashChoice,
-    Offset=240, Nav=300, CityResult=400, Option=500 };
-enum class Part { Button, Switch, Number, Choice, Field, Row, Page };
+    PopupSizeChoice, ReminderSizeChoice, FlashChoice, OpenAdhan, DailyVoices, FajrVoices, QuietFajr,
+    FileSample, VolumeSlider,
+    Offset=240, Nav=300, CityResult=400, Option=500, VoicePick=1000, VoiceSample=1020 };
+enum class Part { Button, Switch, Number, Choice, Field, Row, Page, Slider };
 struct Hit { int id; Part kind; Box rect; std::wstring name; bool disabled=false; };
 static std::vector<Hit> hits;
 static int prefPage, prefHot, prefOldHot, prefPressed, prefFocus, prefPopup, prefScroll, cityOffset, prefMaxScroll;
@@ -111,12 +112,14 @@ static void closeField() {
     DeleteObject(editFont); editFont=nullptr;
 }
 static void setPage(int page) {
-    if(page<0 || page>3 || page==prefPage)return;
+    if(page<0 || page>4 || page==prefPage)return;
+    if(prefPage==4&&audioPreview)stopSound();
     closeField(); prefPage=page; prefPopup=0; prefScroll=0; prefFocus=Nav+page;
     prefPageAt=animateUI()?GetTickCount64():0;
     if(prefPageAt)SetTimer(form,uiTimer,15,nullptr);
     repaintPreferences();
 }
+static int shownVolume();
 static void hopFocus(bool reverse);
 static LRESULT CALLBACK editKeys(HWND window,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR) {
     if(msg==WM_KEYDOWN && (w==VK_TAB || w==VK_RETURN || w==VK_ESCAPE)) {
@@ -173,6 +176,13 @@ static void placePart(Surface &s,int id,Part kind,Box r,const std::wstring &name
         if(checked&&hot&&!down)s.outline(toggle,color(0xFFEDBE,hot),11);
         const bool right=checked!=settings.arabic;
         s.dot(cx+(right?11:-11),cy,7+(down?0:hot),checked&&!disabled?amberText():quietInk());
+    } else if(kind==Part::Slider) {
+        const float left=r.left+12,right=r.right-12,cy=(r.top+r.bottom)*.5f;
+        const float amount=shownVolume()/100.f;
+        const float knob=settings.arabic?right-(right-left)*amount:left+(right-left)*amount;
+        s.stroke(left,cy,right,cy,actionInk(controlInk(),hot,down),5);
+        s.stroke(settings.arabic?right:left,cy,knob,cy,amber(),5);
+        s.dot(knob,cy,down?6:7+hot,amber());
     } else {
         const bool selected=page&&id==Nav+prefPage;
         const auto base=disabled?group():primary?amber():page||item?(selected?controlInk():group()):controlInk();
@@ -257,6 +267,8 @@ static void pageIcon(Surface &s,int id,float x,float y,Ink ink) {
         line(-4,-3,-2,-5);line(4,-3,2,-5);line(-2,-5,2,-5);line(-2,5,2,5);
     } else if(id==3) {
         ring(6);s.dot(x,y-3,.8f,ink);line(0,-.5f,0,3);
+    } else if(id==4) {
+        line(-7,-1,-7,1);line(-3,-4,-3,4);line(0,-7,0,7);line(3,-4,3,4);line(7,-1,7,1);
     } else {
         ring(4);
         for(int i=0;i<8;++i){
@@ -265,6 +277,7 @@ static void pageIcon(Surface &s,int id,float x,float y,Ink ink) {
         }
     }
 }
+#include "adhan-preferences.h"
 static void paintPreferences(HWND window,HDC target) {
     RECT r{};GetClientRect(window,&r);
     prefW=r.right/prefScale; prefH=r.bottom/prefScale;
@@ -274,11 +287,15 @@ static void paintPreferences(HWND window,HDC target) {
     const bool rtl=settings.arabic;
     s.fill(mirrored(0,0,184,prefH),group());
     s.text(tr(L"Awqat",L"أوقات الصلاة"),mirrored(18,22,148,35),20,contentInk(),rtl,true);
-    const LPCWSTR nav[]={tr(L"Prayer times",L"أوقات الصلاة"),tr(L"Reminders",L"التذكيرات"),tr(L"Appearance",L"المظهر واللغة"),tr(L"About",L"حول")};
-    for(int i=0;i<4;++i) {
-        auto cell=mirrored(10,73+i*48.f,164,42);
+    const LPCWSTR nav[]={tr(L"Prayer times",L"أوقات الصلاة"),tr(L"Reminders",L"التذكيرات"),tr(L"Appearance",L"المظهر واللغة"),tr(L"About",L"حول"),tr(L"Adhan voices",L"أصوات الأذان")};
+    const int order[]={0,1,4,2,3};
+    int position=0;
+    for(int i:order) {
+        if(setupMode&&i==4)continue;
+        const float y=73+position++*48.f;
+        auto cell=mirrored(10,y,164,42);
         placePart(s,Nav+i,Part::Page,cell,nav[i],nav[i]);
-        const auto icon=mirrored(19,73+i*48.f,20,42);
+        const auto icon=mirrored(19,y,20,42);
         pageIcon(s,i,icon.left+10,icon.top+21,i==prefPage?amber():quietInk());
     }
     const auto news=updateLine();
@@ -306,7 +323,7 @@ static void paintPreferences(HWND window,HDC target) {
         if(kind==Part::Choice){const auto c=optionsFor(id);const int index=selectedOption(id);val=index>=0&&index<c.size()?c[index]:tr(L"Choose",L"اختر");}
         else if(kind==Part::Number)val=numberLabel(id);
         else if(kind==Part::Field) val=currentField(id);
-        else if(kind==Part::Button) val=id==BrowseSound?tr(L"Choose WAV",L"اختيار WAV"):label;
+        else if(kind==Part::Button) val=id==OpenAdhan?selectedAdhan(false):label;
         if(kind!=Part::Switch)placePart(s,id,kind,rect,label,val,false,disabled);
         y+=60;
     };
@@ -354,7 +371,7 @@ static void paintPreferences(HWND window,HDC target) {
             for(int i=0;i<6;++i)row(Offset+i,Part::Number,names[rtl][i]);
         }
     } else if(prefPage==1) {
-        beginGroup(3);
+        beginGroup(4);
         row(NotifyChoice,Part::Switch,tr(L"Prayer alerts",L"تنبيهات الصلاة"),tr(L"Shows reminders before and at prayer time.",L"عرض التذكير قبل الصلاة وعند دخول وقتها."));
         row(MosqueChoice,Part::Switch,tr(L"Encourage mosque prayer",L"التشجيع على صلاة الجماعة"),tr(L"Shows a card when alerts are on.",L"عرض بطاقة المسجد عند تشغيل التنبيهات."));
         row(HadithChoice,Part::Switch,tr(L"Hadith on the reminder",L"عرض حديث في التذكير"));
@@ -362,7 +379,8 @@ static void paintPreferences(HWND window,HDC target) {
         y+=16;beginGroup(2);
         row(Reminder,Part::Number,tr(L"Early reminder (min)",L"التذكير المبكر (دقيقة)"));row(FridayReminder,Part::Number,tr(L"Friday reminder (min)",L"تذكير الجمعة (دقيقة)"));
         y+=16;beginGroup(2);
-        row(SoundChoice,Part::Switch,tr(L"Play Adhan",L"تشغيل الأذان"));row(BrowseSound,Part::Button,tr(L"Sound file",L"ملف صوت الأذان"));
+        row(SoundChoice,Part::Switch,tr(L"Play Adhan",L"تشغيل الأذان"));
+        row(OpenAdhan,Part::Button,tr(L"Adhan voice",L"صوت الأذان"));
     } else if(prefPage==2) {
         beginGroup(2);
         row(LanguageChoice,Part::Choice,tr(L"Language",L"اللغة"));row(ThemeChoice,Part::Choice,tr(L"Theme",L"المظهر"));
@@ -374,7 +392,7 @@ static void paintPreferences(HWND window,HDC target) {
         y+=16;beginGroup(2);
         row(PopupSizeChoice,Part::Choice,tr(L"Prayer panel size",L"حجم نافذة المواقيت"));
         row(ReminderSizeChoice,Part::Choice,tr(L"Reminder card size",L"حجم بطاقة التذكير"));
-    }
+    } else if(prefPage==4)paintAdhanPreferences(s,x,y,w);
     if(prefPage==3) {
         beginGroup(3);
         row(DailyChoice,Part::Switch,tr(L"Check daily",L"التحقق يوميًا"),tr(L"Contacts GitHub for updates.",L"يتصل بـ GitHub للتحقق من التحديثات."));
@@ -404,6 +422,15 @@ static void paintPreferences(HWND window,HDC target) {
                 y+=metrics.height;
             }
         }
+        std::wstring credits=tr(L"Adhan recordings",L"تسجيلات الأذان");
+        credits+=L"\n";
+        for(const auto &voice:voices) {
+            if(&voice!=&voices[0])credits+=L" · ";
+            credits+=adhanName(voice);
+        }
+        credits+=tr(L" · Islamic Center Malmö",L" · المركز الإسلامي في مالمو");
+        s.text(credits,mirrored(x,y+9,w,75),12,quietInk(),rtl,false,true);
+        y+=84;
     }
     if(!prefError.empty()){s.text(prefError,mirrored(x,y,w,48),14,amber(),rtl,false,true);y+=48;}
     prefMaxScroll=std::max(0,int(std::ceil(y+prefScroll-view.bottom)));
@@ -457,7 +484,7 @@ static void activate(const Hit &h,float x=-1) {
     prefFocus=id;
     if(h.kind==Part::Field){startField(h);return;}
     closeField();
-    if(id>=Option){selectOption(prefPopup,id-Option);return;}
+    if(prefPopup&&id>=Option&&id<VoicePick){selectOption(prefPopup,id-Option);return;}
     prefPopup=0;
     if(id>=CityResult && id<CityResult+ARRAYSIZE(cities)) {
         const auto &c=cities[id-CityResult];
@@ -466,6 +493,7 @@ static void activate(const Hit &h,float x=-1) {
         previewTimes();repaintPreferences();return;
     }
     if(h.kind==Part::Page){setPage(id-Nav);return;}
+    if(activateAdhan(h,x))return;
     if(h.kind==Part::Choice){
         choices=optionsFor(id);prefPopup=id;
         popupScroll=std::clamp(selectedOption(id)-3,0,std::max(0,int(choices.size())-7));
@@ -497,14 +525,6 @@ static void activate(const Hit &h,float x=-1) {
         case SecondsChoice:value.seconds=!value.seconds;storePreferences(value);break;
         case CompactChoice:value.compact=!value.compact;storePreferences(value);break;
         case StartupChoice:if(!previewSettings)startup(true,!startup());break;
-        case BrowseSound:{
-            wchar_t path[MAX_PATH]{};
-            OPENFILENAMEW dialog{sizeof(dialog)};dialog.hwndOwner=form;
-            dialog.lpstrFilter=L"WAV (*.wav)\0*.wav\0\0";dialog.lpstrFile=path;dialog.nMaxFile=ARRAYSIZE(path);
-            dialog.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
-            if(GetOpenFileNameW(&dialog) && localWavePath(path)){value.wave=path;storePreferences(value);}
-            break;
-        }
     }
     repaintPreferences();
 }
@@ -630,7 +650,7 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
             if(demo&&previewSettings) {
                 if(w==1){prefAdvanced=true;repaintPreferences();}
                 else if(w==2) {prefScroll=std::max(0,int(l));repaintPreferences();}
-                else if(w==3 && l>=0 && l<4)setPage(int(l));
+                else if(w==3 && l>=0 && l<5)setPage(int(l));
                 else if(w==4 && l>=0 && l<4) {
                     const LPCWSTR samples[]={L"الجلفة",L"قسنطينة",L"برج باجي مختار",L"Huntingdon Valley"};
                     draft.place=samples[l];repaintPreferences();
@@ -653,6 +673,7 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
             const int half=stepper?(x<hit.rect.left+32?-1:x>=hit.rect.right-32?1:0):0;
             const int id=hit.disabled||(stepper&&!half)?0:hit.id;
             if(message==WM_MOUSEMOVE){
+                if(prefPressed==VolumeSlider&&id==VolumeSlider&&(w&MK_LBUTTON))updateAdhanVolume(hit.rect,x,false);
                 if(!demo||w!=0x10000) {
                     TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,form,0};TrackMouseEvent(&track);
                 }
@@ -665,12 +686,14 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
                 prefKeyboard=false;prefPressed=id;prefDownHalf=half;SetCapture(form);repaintPreferences();
             } else {
                 const auto down=prefPressed;prefPressed=0;ReleaseCapture();
-                if(id&&down==id&&prefDownHalf==half)activate(hit,x);else if(!id)prefPopup=0;
+                if(down==VolumeSlider) {
+                    for(const auto &h:hits)if(h.id==VolumeSlider){updateAdhanVolume(h.rect,x,true);break;}
+                } else if(id&&down==id&&prefDownHalf==half)activate(hit,x);else if(!id)prefPopup=0;
                 repaintPreferences();}
             return true;
         }
         case WM_CAPTURECHANGED:
-            prefPressed=0;repaintPreferences();return true;
+            prefPressed=0;volumeDrag=-1;setAudioVolume(settings.adhanVolume);repaintPreferences();return true;
         case WM_MOUSELEAVE:
             prefOldHot=prefHot;prefOldHalf=prefHalf;prefHot=0;prefHoverAt=animateUI()?GetTickCount64():0;
             if(prefHoverAt)SetTimer(form,uiTimer,15,nullptr);repaintPreferences();return true;
@@ -687,7 +710,11 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
             else if(w==VK_RETURN||w==VK_SPACE){
                 for(const auto &h:hits)if(h.id==prefFocus){const auto copy=h;activate(copy);break;}
             } else if(w==VK_LEFT||w==VK_RIGHT) {
-                for(const auto &h:hits)if(h.id==prefFocus&&h.kind==Part::Number){const auto copy=h;activate(copy,w==VK_LEFT?0:prefW);break;}
+                for(const auto &h:hits)if(h.id==prefFocus){
+                    if(h.kind==Part::Number){const auto copy=h;activate(copy,w==VK_LEFT?0:prefW);}
+                    else if(h.kind==Part::Slider)adjustAdhanVolume(w==VK_RIGHT);
+                    break;
+                }
             } else if(w==VK_NEXT||w==VK_PRIOR) SendMessageW(form,WM_MOUSEWHEEL,MAKEWPARAM(0,w==VK_NEXT?-480:480),0);
             return true;
         case WM_TIMER:
@@ -696,6 +723,7 @@ static bool prefMessage(UINT message,WPARAM w,LPARAM l,LRESULT &result) {
             if(progress(prefHoverAt,150)==1&&progress(prefPageAt,180)==1)KillTimer(form,uiTimer);
             return true;
         case WM_DESTROY:
+            if(audioPreview)stopSound();
             writeSettingsPlacement(settingsPlacement(form));
             prefEdit=nullptr;DeleteObject(editFont);editFont=nullptr;DeleteObject(editBrush);editBrush=nullptr;
             form=nullptr;hits.clear();

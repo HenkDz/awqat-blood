@@ -9,7 +9,8 @@
 #include <uiautomation.h>
 #include <xmllite.h>
 #include <dwmapi.h>
-#include <mmsystem.h>
+#include <mfplay.h>
+#include <mmdeviceapi.h>
 #include <commdlg.h>
 #include <commctrl.h>
 #include <gdiplus.h>
@@ -196,7 +197,6 @@ static std::wstring shortCountdown(int64_t secondsLeft,bool secondsEnabled) {
     return std::wstring(tr(L"In ",L"بعد "))+text;
 }
 static bool dark = true;
-static bool audioPlaying;
 #include "surface.h"
 
 static int scale(int n) { return MulDiv(n, dpi, 96); }
@@ -250,8 +250,10 @@ static void addTray() {
 static bool fullScreen(HMONITOR monitor, RECT monitorRect);
 static void rounded(HWND window);
 static LRESULT surfaceAccessible(HWND,WPARAM);
+#include "adhan.h"
 #include "reminder.h"
 #include "updater.h"
+#include "adhan-download.h"
 
 static void prayerEvent(int prayer, int64_t at, int64_t previous, int64_t now, int64_t &wake,
     int64_t &record) {
@@ -861,6 +863,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                     panelDown=false;ReleaseCapture();InvalidateRect(window,nullptr,FALSE);
                 }
                 if (window == widget) {
+                    if(prayerAudio())stopSound();
                     if(earlyAccent)stopPulse(true);
                     if(widgetDown){widgetDown=false;ReleaseCapture();}
                     InvalidateRect(widget,nullptr,FALSE);
@@ -934,6 +937,7 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 std::unique_ptr<UpdateResult> result(reinterpret_cast<UpdateResult *>(l));
                 CloseHandle(updateThread);updateThread=nullptr;
                 if(result->install) {
+                    if(result->ok&&audioProcess)stopSound();
                     if(result->ok&&startCandidate(*result)) {
                         CloseHandle(result->file);DestroyWindow(host);return 0;
                     }
@@ -949,6 +953,35 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
                 if(panel)InvalidateRect(panel,nullptr,FALSE);
                 return 0;
             }
+            case audioEvent:
+                audioResult(w,l);
+                return 0;
+            case audioReady:
+                audioControlReady(w,reinterpret_cast<HWND>(l));
+                return 0;
+            case voiceEvent:
+                completeVoiceRequest(reinterpret_cast<VoiceRequest *>(l));
+                return 0;
+            case voiceProgressEvent:
+                updateVoiceProgress(size_t(w),DWORD(l));
+                return 0;
+            case WM_APP+31:
+                if(demo&&testUpdater()&&reminderTest) {
+                    if(w==0) {settings.adhan=true;settings.voice.clear();settings.adhanVolume=1;}
+                    else if(w==1) {
+                        wchar_t path[32768]{};
+                        const auto length=GetEnvironmentVariableW(L"AWQAT_TEST_WAV",path,ARRAYSIZE(path));
+                        if(length&&length<ARRAYSIZE(path)&&localAudioPath(path)) {
+                            settings.voice=L"file";settings.wave=path;settings.adhan=true;
+                        }
+                    } else if(w==2&&l>=0&&l<=100) {
+                        settings.adhanVolume=int(l);return setAudioVolume(int(l));
+                    } else if(w==3)previewNoDevice=l!=0;
+                    else if(w==4&&l>=0&&l<6) {
+                        testNow=reminderNow();notifyPrayer(int(l),testNow,testNow);
+                    }
+                }
+                return 0;
             case WM_APP+21:
                 if(demo&&testUpdater()) {
                     if(w<2) requestUpdate(w!=0);
@@ -1048,7 +1081,8 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l)
             case WM_TIMER:
                 if (w == updateTimer) dailyCheck();
                 else if (w == reminderTimer) updateReminder(reminderNow());
-                else if (w == audioTimer) stopSound();
+                else if (w == audioTimer && audioPreview && audioControl)
+                    PostMessageW(audioControl,workerProgress,0,0);
                 else if (w == layoutTimer) {
                     KillTimer(host, layoutTimer);
                     layoutDue=0;
@@ -1139,9 +1173,11 @@ static int runWidget(LPCWSTR preview) {
         }
         if (reminderTest) {
             wchar_t wave[MAX_PATH]{};
-            if (GetEnvironmentVariableW(L"AWQAT_TEST_WAV", wave, ARRAYSIZE(wave)) < ARRAYSIZE(wave) && *wave && localWavePath(wave)) {
+            if (GetEnvironmentVariableW(L"AWQAT_TEST_WAV", wave, ARRAYSIZE(wave)) < ARRAYSIZE(wave) && *wave && localAudioPath(wave)) {
                 settings.adhan = true;
                 settings.wave = wave;
+                settings.voice = L"file";
+                settings.adhanVolume = 2;
             }
         }
     } else settings = readSettings();
@@ -1226,7 +1262,7 @@ static int runWidget(LPCWSTR preview) {
             DispatchMessageW(&message);
         }
     }
-    if (audioPlaying) PlaySoundW(nullptr, nullptr, 0);
+    stopSound();
     if (shellHook) UnhookWinEvent(shellHook);
     if (reorderHook) UnhookWinEvent(reorderHook);
     if (foregroundHook) UnhookWinEvent(foregroundHook);
@@ -1249,7 +1285,10 @@ extern "C" int awqat_run() {
     auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 2;
     int status;
-    if(argc==3&&!wcscmp(argv[1],L"--check-package")) {
+    if(argc==6&&!wcscmp(argv[1],L"--play-adhan")) {
+        const auto receiver=reinterpret_cast<HWND>(wcstoull(argv[2],nullptr,10));
+        status=runAudioWorker(receiver,wcstoull(argv[3],nullptr,10),_wtoi(argv[4]),argv[5]);
+    } else if(argc==3&&!wcscmp(argv[1],L"--check-package")) {
         wchar_t version[24];
         status=wcscmp(versionText(ownVersion(),version),argv[2])||testUpdater()||
             !FindResourceW(nullptr,MAKEINTRESOURCEW(201),RT_GROUP_ICON)?1:0;
@@ -1257,6 +1296,9 @@ extern "C" int awqat_run() {
             DWORD size=0;
             if(!embedded(id,size)||!size)status=1;
         }
+        DWORD adhanSize=0;
+        const auto adhan=static_cast<const BYTE *>(embedded(121,adhanSize));
+        if(!adhan||!audioChecksum(voices[0],adhan,adhanSize))status=1;
     } else if (argc == 2 && !wcscmp(argv[1],L"--check-digits")) {
         std::wstring mixed;
         for(wchar_t base:{L'0',wchar_t(0x660),wchar_t(0x6f0)})

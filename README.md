@@ -27,6 +27,8 @@ The taskbar shows the next prayer, its time and a countdown. You can choose the 
 
 An early reminder shows the time left and can gently pulse the taskbar. The prayer-time card can encourage you to go to the mosque and show a hadith.
 
+Choose an Adhan in Settings, preview it, and set the volume. Aaqib Azeez, uploaded by Atcovi, works offline. The optional voices are Asim Javed, Adam-synagda, Andrewler, Kuala Lumpur’s KLCC mosque and Fraguando’s recording outside Hassan II Mosque in Casablanca. Fajr can use the Malmö recording by Besim Azemi and Islamic Center Malmö, or a file from your PC. If you have no playable Fajr recording, the card appears silently. [Recording credits and licences](LICENSES.txt).
+
 <img src="docs/images/card.png" width="420" alt="Arabic Asr reminder card with a hadith about praying in congregation and buttons to dismiss or snooze">
 
 ## Download
@@ -35,7 +37,7 @@ Get **Awqat.exe** from [GitHub Releases](https://github.com/HenkDz/awqat-blood/r
 
 ### Privacy and verification
 
-Prayer times, city search and settings stay on your PC. If you check for updates in About or turn on daily checks, Awqat contacts GitHub only. It sends the user agent Awqat and no place or settings. GitHub sees your IP address. Downloads require a click and are checked against the published SHA-256 and asset digest. You can restart for an update at any time.
+Prayer times, city search, settings and your own audio files stay on your PC. Awqat contacts GitHub for update checks. It downloads an optional voice only when you first choose it to use or preview. It sends the user agent Awqat and no place or settings. GitHub sees your IP address. Downloads are checked with SHA-256. You can update at any time. A manual update stops the Adhan and restores the prayer card silently after restarting.
 
 The independent Adhan JS tests matched all 19 fixtures to the minute, including daylight-saving transitions and polar conditions. Awqat supports Windows 11 and calculates times offline. It is a separate MIT-licensed project inspired by [Khiro95’s Awqat Salaat](https://github.com/Khiro95/Awqat-Salaat). See [sources and credits](SOURCES.md) and [third-party notices](LICENSES.txt).
 
@@ -49,6 +51,8 @@ In an x64 Visual Studio Developer PowerShell with the Windows SDK, Clang and BLO
 
 نزّل **Awqat.exe** من [صفحة الإصدارات](https://github.com/HenkDz/awqat-blood/releases/latest)، واحفظه في مجلد يمكنك الكتابة فيه. اختر المدينة وطريقة الحساب، ثم قارن المواقيت مع مسجدك قبل الاعتماد على التذكيرات.
 
-تُحسب المواقيت ويُبحث عن المدن على جهازك. عند طلب التحديث من صفحة «حول» أو تفعيل التحقق اليومي، يتصل البرنامج بـ GitHub فقط باسم Awqat، ولا يرسل المدينة أو الإعدادات. يرى GitHub عنوان اتصالك. يبدأ التنزيل باختيارك، ويتحقق البرنامج من بصمة SHA-256 قبل التثبيت. يمكنك إعادة التشغيل للتحديث في أي وقت.
+يمكنك اختيار صوت الأذان ومعاينته وضبط مستواه. أذان عاقب عزيز مضمّن ويعمل دون إنترنت. للفجر تسجيل خاص أو ملف من جهازك، وتظهر البطاقة بصمت إذا لم يتوفر تسجيل قابل للتشغيل. راجع [مصادر التسجيلات وتراخيصها](LICENSES.txt).
+
+تظل المواقيت والبحث عن المدن والإعدادات وملفاتك الصوتية على جهازك. يتصل Awqat بـ GitHub عند التحقق من التحديثات، ولا ينزّل تسجيلًا إضافيًا إلا عند اختياره للتشغيل أو المعاينة للمرة الأولى. لا يرسل المدينة أو الإعدادات، ويرى GitHub عنوان اتصالك. يتحقق البرنامج من بصمة SHA-256. يمكنك التحديث في أي وقت. يوقف التحديث اليدوي الأذان ويعيد عرض بطاقة الصلاة بصمت بعد إعادة التشغيل.
 
 طابقت المواقيت نتائج Adhan JS إلى الدقيقة في 19 حالة، منها تغيّر التوقيت الصيفي والمناطق القطبية. للبناء، شغّل `./build.ps1` في PowerShell المطوّر لـ Visual Studio بمعمارية x64 مع Windows SDK وClang وBLOOD 0.0.30. ستجد الملف في `dist/Awqat.exe`. المشروع مستقل ومستوحى من Awqat Salaat. راجع [المصادر](SOURCES.md) و[التراخيص](LICENSES.txt).
